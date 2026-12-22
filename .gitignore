@@ -1,0 +1,43 @@
+# Gradle
+.gradle/
+build/
+
+# Kotlin compiler
+.kotlin/
+
+# Local configuration (SDK path, secrets)
+local.properties
+
+# Signing keys and credentials - never commit these
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Native builds
+.externalNativeBuild/
+.cxx/
+
+# Android Studio / IntelliJ
+*.iml
+.idea/
+captures/
+
+# Logs, crash dumps and profiling
+*.log
+*.hprof
+hs_err_pid*
+
+# OS files
+.DS_Store
+Thumbs.db
