@@ -24,7 +24,7 @@ class TestServer(private val handler: (Socket) -> Unit) : AutoCloseable {
     override fun close() = server.close()
 
     companion object {
-        /** Sends every frame back, as the Mac does today. */
+        /** Sends every frame back. */
         fun echo() = TestServer { socket ->
             val input = DataInputStream(socket.getInputStream())
             val output = DataOutputStream(socket.getOutputStream())

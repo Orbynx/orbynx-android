@@ -41,16 +41,16 @@ import com.orbynx.orbynx_android.shared.StatusPill
 import com.orbynx.orbynx_android.shared.Theme
 import com.orbynx.orbynx_android.shared.card
 
-/** Home screen: the Macs this phone knows, and the way to link one. */
+/** Home screen: the Macs this phone trusts, and the way to link one. */
 @Composable
 fun DevicesScreen(
-    devices: List<LinkedMac>?,
+    devices: List<TrustedMac>?,
     identity: PhoneIdentity,
     onLink: () -> Unit,
     onOpenThemes: () -> Unit,
-    onRemove: (LinkedMac) -> Unit,
+    onRemove: (TrustedMac) -> Unit,
 ) {
-    var removing by remember { mutableStateOf<LinkedMac?>(null) }
+    var removing by remember { mutableStateOf<TrustedMac?>(null) }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(
@@ -99,7 +99,7 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { removing = null },
             title = { Text("Remove this Mac?", style = Theme.headline) },
-            text = { Text("${mac.name} will disappear from this list. You can link it again with a new code.", style = Theme.body) },
+            text = { Text("This phone will no longer trust ${mac.name}. You can link it again with a new code.", style = Theme.body) },
             confirmButton = {
                 TextButton({ onRemove(mac); removing = null }) { Text("Remove", style = Theme.title, color = Theme.danger) }
             },
@@ -130,24 +130,27 @@ private fun EmptyDevices() {
 }
 
 @Composable
-private fun MacCard(mac: LinkedMac, modifier: Modifier, onRemove: () -> Unit) {
+private fun MacCard(mac: TrustedMac, modifier: Modifier, onRemove: () -> Unit) {
     Column(modifier.fillMaxWidth().card().padding(18.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTile(R.drawable.ic_laptop)
             Column(Modifier.weight(1f)) {
                 Text(mac.name, style = Theme.title, color = Theme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Port ${mac.port}", style = Theme.caption, color = Theme.secondaryInk)
+                Text(
+                    "${mac.model} · ${mac.operatingSystem}",
+                    style = Theme.caption,
+                    color = Theme.secondaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             RoundIconButton(R.drawable.ic_close, "Remove ${mac.name}", onRemove, tint = Theme.tertiaryInk)
         }
         Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Theme.hairline))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            when (mac.status) {
-                LinkedMac.Status.CONNECTED -> StatusPill("Connection tested", Theme.warning)
-                LinkedMac.Status.TRUSTED -> StatusPill("Trusted", Theme.success)
-            }
+            StatusPill("Linked", Theme.success)
             Text(
-                lastConnected(mac.lastConnectedAt),
+                linkedSince(mac.pairedAt),
                 Modifier.weight(1f),
                 style = Theme.caption,
                 color = Theme.tertiaryInk,
@@ -157,7 +160,7 @@ private fun MacCard(mac: LinkedMac, modifier: Modifier, onRemove: () -> Unit) {
     }
 }
 
-private fun lastConnected(time: Long): String {
+private fun linkedSince(time: Long): String {
     val now = System.currentTimeMillis()
     if (now - time < DateUtils.MINUTE_IN_MILLIS) return "Just now"
     return DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS).toString()

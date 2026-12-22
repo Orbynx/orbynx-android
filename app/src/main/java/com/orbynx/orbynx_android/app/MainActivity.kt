@@ -33,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.orbynx.orbynx_android.BuildConfig
-import com.orbynx.orbynx_android.communication.ConnectionTestScreen
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
@@ -101,12 +100,7 @@ private fun OrbynxApp(model: MainViewModel) {
                         }
                         Route.SCAN -> {
                             val pairing by model.pairing.collectAsStateWithLifecycle()
-                            ScanScreen(pairing, model::onScanned, onScanAgain = model::openScanner, onClose = model::openDevices)
-                        }
-                        Route.CONNECTION_TEST -> {
-                            val connection by model.connection.collectAsStateWithLifecycle()
-                            val messages by model.messages.collectAsStateWithLifecycle()
-                            ConnectionTestScreen(connection, messages, model::send, model::openScanner, model::openDevices)
+                            ScanScreen(pairing, model::onScanned, model::decide, onScanAgain = model::openScanner, onClose = model::openDevices)
                         }
                         Route.THEMES -> ThemesScreen(palette, model::selectTheme, model::openDevices)
                     }

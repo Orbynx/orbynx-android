@@ -1,39 +1,47 @@
 package com.orbynx.orbynx_android.devices
 
-import java.util.UUID
+import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.security.DeviceIdentity
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Stores the Macs this phone knows. It is the only code that reads or writes
- * the database. It holds public data only: keys belong in `security`.
+ * Stores the Macs this phone trusts. It is the only code that reads or writes
+ * the database. It holds public data only: private keys belong in `security`.
  */
 class DeviceStorageManager(
-    private val macs: LinkedMacDao,
+    private val macs: TrustedMacDao,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
-    /** Every known Mac, most recently connected first. */
-    val devices: Flow<List<LinkedMac>> = macs.observeAll()
+    /** Every trusted Mac, most recently linked first. */
+    val devices: Flow<List<TrustedMac>> = macs.observeAll()
 
     /**
-     * Records a Mac that answered the test message. An address is not an
-     * identity, so this never changes a trusted Mac: it only updates an
-     * earlier untrusted record for the same address.
+     * Throws a [DeviceStorageError] if this id or key conflicts with a trusted
+     * Mac. Pairing calls it before it asks the user. The same id with the same
+     * key is fine: linking again repairs a pairing that only one side still has.
      */
-    suspend fun saveConnected(host: String, port: Int): LinkedMac {
-        val now = nowMillis()
-        return macs.saveConnected(
-            LinkedMac(
-                id = UUID.randomUUID().toString(),
-                // The QR code does not carry the Mac's name yet.
-                name = "Mac at $host",
-                host = host,
-                port = port,
-                status = LinkedMac.Status.CONNECTED,
-                firstConnectedAt = now,
-                lastConnectedAt = now,
-            ),
-        )
+    suspend fun checkCanTrust(id: String, publicKey: ByteArray) {
+        macs.findMatching(id, DeviceIdentity.fingerprint(publicKey))
     }
 
-    suspend fun remove(id: String) = macs.delete(id)
+    /**
+     * Pins a Mac that both users approved. [publicKey] must be the one proven
+     * in the handshake, and [mac] must be validated. If the Mac is linked
+     * already, only its name, model and system change. Throws like
+     * [checkCanTrust].
+     */
+    suspend fun trust(mac: DeviceDescription, publicKey: ByteArray): TrustedMac = macs.trust(
+        TrustedMac(
+            id = mac.id,
+            name = mac.name.trim(),
+            model = mac.model.trim(),
+            operatingSystem = mac.os.trim(),
+            publicKey = publicKey,
+            fingerprint = DeviceIdentity.fingerprint(publicKey),
+            pairedAt = nowMillis(),
+        ),
+    )
+
+    /** Deletes the Mac and its pinned key. It must be linked again to be trusted. */
+    suspend fun revoke(id: String) = macs.delete(id)
 }

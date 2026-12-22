@@ -1,98 +1,219 @@
 package com.orbynx.orbynx_android.pairing
 
-import com.orbynx.orbynx_android.communication.CommunicationService
-import com.orbynx.orbynx_android.devices.LinkedMac
-import com.orbynx.orbynx_android.shared.LocalNetwork
+import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.RejectReason
+import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.devices.DeviceStorageError
+import com.orbynx.orbynx_android.devices.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.TrustedMac
+import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 
-/** Why a scanned code did not lead to a connection. The message is for the user. */
+/** Why the phone was not linked. The message is for the user. */
 sealed class PairingError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class InvalidCode : PairingError("This isn't an Orbynx pairing code. Scan the code shown on your Mac.")
     class ExpiredCode : PairingError("This code has expired. Create a new one on your Mac. If it keeps happening, check this phone's clock.")
     class NotLocal : PairingError("This code points outside your local network, so Orbynx didn't connect.")
+
+    /** A user said that the codes don't match, or left. */
+    class Declined : PairingError("The devices weren't linked. Create a new code on your Mac to try again.")
+    class Refused : PairingError("Your Mac refused to link this phone. Its screen shows why.")
+
+    /** This phone trusts the Mac, but the Mac may not trust this phone. */
+    class NotFinished : PairingError("Your Mac didn't finish linking. Create a new code on it and scan that one.")
     class Network(error: NetworkError) : PairingError(error.message.orEmpty(), error)
-    class WrongReply : PairingError("The Mac's reply didn't match the message that was sent.")
-    class Storage(cause: Throwable) : PairingError("The Mac answered, but it couldn't be saved on this phone.", cause)
+    class Channel(error: SecureChannelError) : PairingError(error.message.orEmpty(), error)
+
+    /** The Mac's id or key conflicts with a trusted Mac. */
+    class Conflict(error: DeviceStorageError) : PairingError(error.message.orEmpty(), error)
+
+    /** This phone's own key can't be used. */
+    class PhoneIdentity(error: SecurityError) : PairingError(error.message.orEmpty(), error)
+    class Storage(cause: Throwable) : PairingError("The Mac couldn't be saved on this phone.", cause)
 }
 
 sealed interface PairingState {
     data object Idle : PairingState
     data class Connecting(val host: String) : PairingState
 
-    /** The Mac answered the test message. It is not trusted yet. */
-    data class Connected(val mac: LinkedMac, val roundTripMillis: Long) : PairingState
+    /** Ask the user whether the Mac shows the same [code]. */
+    data class Confirm(val macName: String, val code: String) : PairingState
+
+    /** Confirmed here. Waiting for the Mac's user. */
+    data class WaitingForMac(val macName: String, val code: String) : PairingState
+    data class Linked(val macName: String) : PairingState
     data class Failed(val error: PairingError) : PairingState
 }
 
 /**
- * Uses a pairing session the Mac created: reads its scanned QR code, connects
- * to it and checks that messages get through. The phone never creates
- * sessions.
+ * Links this phone to the Mac whose QR code was scanned. The phone's side of
+ * the Mac's `PairingExchange`:
  *
- * The checked connection stays open in [CommunicationService]. The handshake
- * and the user's approval will follow the check here.
+ *     Noise handshake, then encrypted:
+ *     phone → PairRequest    the session id proves that the phone saw the code
+ *     Mac   → PairDetails    both screens show the six digits
+ *     phone → PairConfirm    this phone's user approved
+ *     Mac   → PairAccept     both users approved in time; the phone saves the Mac
+ *     phone → PairStored     the Mac saves the phone, then hangs up
+ *
+ * Nothing is saved unless this phone's user confirmed the digits. Call
+ * everything on the main thread.
  */
 class PairingService(
-    private val communication: CommunicationService,
-    private val saveConnectedMac: suspend (host: String, port: Int) -> LinkedMac,
-    private val nowMillis: () -> Long = System::currentTimeMillis,
-    private val isLocalAddress: (String) -> Boolean = LocalNetwork::isLocalAddress,
+    private val validator: PairingSessionValidator,
+    private val devices: DeviceStorageManager,
+    private val describeThisPhone: () -> DeviceDescription,
+    /** Connects to the session's Mac and runs the handshake against its key. */
+    private val openChannel: suspend (PairingPayload) -> MessageChannel,
 ) {
     private val _state = MutableStateFlow<PairingState>(PairingState.Idle)
     val state: StateFlow<PairingState> = _state.asStateFlow()
+    private var decision = CompletableDeferred<Boolean>()
 
     /**
-     * Connects to the Mac that shows [scannedText]. The result is in [state].
-     * To stop it, cancel the calling coroutine first, then call [cancel].
+     * Links with the Mac that shows [scannedText]. The result is in [state].
+     * To stop it, cancel the calling coroutine first, then call [reset].
      */
     suspend fun connect(scannedText: String) {
-        try {
-            _state.value = link(scannedText)
-        } catch (e: PairingError) {
-            communication.disconnect()
-            _state.value = PairingState.Failed(e)
-        }
-    }
-
-    /** Ends the attempt or the connection and returns to [PairingState.Idle]. */
-    fun cancel() {
-        communication.disconnect()
-        _state.value = PairingState.Idle
-    }
-
-    private suspend fun link(scannedText: String): PairingState.Connected {
-        val payload = PairingPayload.decode(scannedText) ?: throw PairingError.InvalidCode()
-        if (payload.expiresAtSeconds <= nowMillis() / 1000) throw PairingError.ExpiredCode()
-        if (!isLocalAddress(payload.host)) throw PairingError.NotLocal()
-
-        _state.value = PairingState.Connecting(payload.host)
-        val started: Long
-        val reply = try {
-            communication.connect(payload.host, payload.port)
-            started = System.nanoTime()
-            communication.exchange(TEST_MESSAGE.toByteArray())
-        } catch (e: NetworkError) {
-            throw PairingError.Network(e)
-        }
-        val roundTripMillis = (System.nanoTime() - started) / 1_000_000
-        if (!reply.contentEquals(TEST_MESSAGE.toByteArray())) throw PairingError.WrongReply()
-
-        val mac = try {
-            saveConnectedMac(payload.host, payload.port)
+        decision = CompletableDeferred()
+        val result = try {
+            PairingState.Linked(link(scannedText, decision).name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw PairingError.Storage(e)
+            PairingState.Failed(pairingError(e))
         }
-        return PairingState.Connected(mac, roundTripMillis)
+        // The user left meanwhile: the state may belong to another attempt.
+        currentCoroutineContext().ensureActive()
+        _state.value = result
     }
 
-    companion object {
-        /** The Mac echoes it back. The handshake will replace this exchange. */
-        const val TEST_MESSAGE = "hello from android"
+    /** The user compared the codes. Ignored unless [state] asks for it. */
+    fun decide(codesMatch: Boolean) {
+        if (_state.value is PairingState.Confirm) decision.complete(codesMatch)
+    }
+
+    fun reset() {
+        _state.value = PairingState.Idle
+    }
+
+    private suspend fun link(scannedText: String, decision: Deferred<Boolean>): TrustedMac {
+        val session = withContext(Dispatchers.IO) { validator.validate(scannedText) }
+        _state.value = PairingState.Connecting(session.host)
+        val channel = openChannel(session)
+        try {
+            channel.send(PeerMessage.PairRequest(session.sessionId, withContext(Dispatchers.IO) { describeThisPhone() }))
+            val mac = channel.expect<PeerMessage.PairDetails>(STEP_MILLIS).device
+            if (!mac.isValid(expectedKind = "computer")) throw SecureChannelError.UnexpectedMessage()
+            try {
+                devices.checkCanTrust(mac.id, channel.remotePublicKey)
+            } catch (e: DeviceStorageError) {
+                channel.tell(PeerMessage.PairReject(RejectReason.REFUSED))
+                throw e
+            }
+            awaitBothUsers(mac.name.trim(), channel, decision)
+            return save(mac, channel)
+        } finally {
+            channel.close()
+        }
+    }
+
+    /**
+     * Returns once this phone's user and then the Mac approved. It listens to
+     * the Mac all the time, so the user finds out at once if the Mac's user
+     * declines, the session expires or the connection ends.
+     */
+    private suspend fun awaitBothUsers(macName: String, channel: MessageChannel, decision: Deferred<Boolean>) = coroutineScope {
+        val accepted = async { channel.expect<PeerMessage.PairAccept>(APPROVAL_MILLIS) }
+        _state.value = PairingState.Confirm(macName, channel.verificationCode)
+        val codesMatch = select {
+            // First, so that an early answer never counts as this user's approval.
+            accepted.onAwait { throw SecureChannelError.UnexpectedMessage() }
+            decision.onAwait { it }
+        }
+        if (!codesMatch) {
+            channel.tell(PeerMessage.PairReject(RejectReason.DECLINED))
+            throw PairingError.Declined()
+        }
+        _state.value = PairingState.WaitingForMac(macName, channel.verificationCode)
+        channel.tell(PeerMessage.PairConfirm)
+        accepted.await()
+    }
+
+    /** Saves the Mac, tells it so, and waits for it to save this phone. */
+    private suspend fun save(mac: DeviceDescription, channel: MessageChannel): TrustedMac {
+        // Leaving the screen must not stop it between the two.
+        val saved = withContext(NonCancellable) {
+            val saved = devices.trust(mac, channel.remotePublicKey)
+            try {
+                channel.send(PeerMessage.PairStored)
+            } catch (_: NetworkError) {
+                throw PairingError.NotFinished()
+            }
+            saved
+        }
+        // The Mac hangs up when it is done, and says so first if it failed.
+        try {
+            channel.receive(STEP_MILLIS)
+        } catch (_: NetworkError.ConnectionClosed) {
+            return saved
+        } catch (_: NetworkError) {
+            throw PairingError.NotFinished()
+        }
+        throw PairingError.NotFinished()
+    }
+
+    /** Sends a message that the Mac may be gone for. What it said last, or its silence, is the error to report. */
+    private suspend fun MessageChannel.tell(message: PeerMessage) {
+        try {
+            send(message)
+        } catch (_: NetworkError) {
+            // The channel is closed now, so whoever is receiving finds out.
+        }
+    }
+
+    private suspend inline fun <reified T : PeerMessage> MessageChannel.expect(timeoutMillis: Long): T =
+        when (val message = receive(timeoutMillis)) {
+            is T -> message
+            is PeerMessage.PairReject -> throw when (message.reason) {
+                RejectReason.EXPIRED -> PairingError.ExpiredCode()
+                RejectReason.DECLINED -> PairingError.Declined()
+                RejectReason.REFUSED -> PairingError.Refused()
+            }
+            else -> throw SecureChannelError.UnexpectedMessage()
+        }
+
+    private fun pairingError(e: Exception): PairingError = when (e) {
+        is PairingError -> e
+        is NetworkError -> PairingError.Network(e)
+        is IOException -> PairingError.Network(NetworkError.Failed(e)) // The system refused to make a socket.
+        is SecureChannelError -> PairingError.Channel(e)
+        is DeviceStorageError -> PairingError.Conflict(e)
+        is SecurityError -> PairingError.PhoneIdentity(e)
+        else -> PairingError.Storage(e)
+    }
+
+    private companion object {
+        const val STEP_MILLIS = 10_000L
+
+        /** Longer than the Mac's session can last, so the Mac decides when it is over. */
+        const val APPROVAL_MILLIS = 180_000L
     }
 }
