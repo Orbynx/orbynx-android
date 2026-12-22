@@ -7,9 +7,9 @@ import java.util.UUID
 
 /**
  * What the Mac puts in its pairing QR code. Shared contract with the Mac,
- * version 1:
+ * version 2:
  *
- *     orbynx://pair?v=1&sid=<uuid>&host=<host>&port=<port>&pk=<key>&exp=<unix>
+ *     orbynx://pair?v=2&sid=<uuid>&host=<host>&port=<port>&pk=<key>&exp=<unix>
  *
  * Only the Mac makes these, so this class only decodes. The code is untrusted
  * input, and each value has exactly one accepted spelling. `android.net.Uri`
@@ -19,13 +19,13 @@ class PairingPayload private constructor(
     val sessionId: UUID,
     val host: String,
     val port: Int,
-    /** The session's temporary X25519 public key, 32 raw bytes. Not the Mac's identity. */
+    /** The Mac's long-term X25519 identity key, 32 raw bytes. The handshake proves that the Mac holds it. */
     val publicKey: ByteArray,
     val expiresAtSeconds: Long,
 ) {
     companion object {
         private const val PREFIX = "orbynx://pair?"
-        private const val VERSION = 1L
+        private const val VERSION = 2L
         private val SESSION_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val PUBLIC_KEY = Regex("[A-Za-z0-9_-]{43}")
         private val DECIMAL = Regex("0|[1-9][0-9]{0,18}")

@@ -47,8 +47,9 @@ class PairingPayloadTest {
             "wrong scheme" to GOLDEN.replace("orbynx://", "https://"),
             "uppercase scheme" to GOLDEN.replace("orbynx://", "ORBYNX://"),
             "wrong action" to GOLDEN.replace("//pair?", "//join?"),
-            "unsupported version" to GOLDEN.replace("v=1&", "v=2&"),
-            "leading-zero version" to GOLDEN.replace("v=1&", "v=01&"),
+            "unsupported version" to GOLDEN.replace("v=2&", "v=3&"),
+            "version 1, with a temporary key" to GOLDEN.replace("v=2&", "v=1&"),
+            "leading-zero version" to GOLDEN.replace("v=2&", "v=02&"),
             "uppercase sid" to GOLDEN.replace("6f1e2d3c", "6F1E2D3C"),
             "malformed sid" to GOLDEN.replace("6f1e2d3c-", "6f1e2d3c"),
             "short sid" to GOLDEN.replace("6f1e2d3c-4b5a", "1-1"),
@@ -91,7 +92,7 @@ class PairingPayloadTest {
     }
 
     companion object {
-        const val GOLDEN = "orbynx://pair?v=1&sid=6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b&host=192.168.1.10" +
+        const val GOLDEN = "orbynx://pair?v=2&sid=6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b&host=192.168.1.10" +
             "&port=47000&pk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&exp=1798000000"
     }
 }
