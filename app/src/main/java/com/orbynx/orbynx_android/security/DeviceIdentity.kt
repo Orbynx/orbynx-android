@@ -1,7 +1,11 @@
 package com.orbynx.orbynx_android.security
 
+import java.security.InvalidKeyException
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.KeyAgreement
 
 /**
  * This phone's long-term identity: an X25519 key pair (RFC 7748), the type
@@ -35,6 +39,27 @@ class DeviceIdentity(val publicKey: ByteArray, val privateKey: ByteArray) {
 
         fun fingerprint(publicKey: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(publicKey).toHexString()
+
+        /**
+         * Whether [publicKey] is a raw public key that can identify a device:
+         * 32 bytes, and not a low-order point. The same rule as the Mac's.
+         *
+         * X25519 with a low-order point gives zero for every private key, so
+         * anyone could pass a handshake with it (RFC 7748, section 6.1). The
+         * Noise library does not refuse these keys.
+         */
+        fun isValidPublicKey(publicKey: ByteArray): Boolean {
+            if (publicKey.size != KEY_LENGTH) return false
+            val key = KeyFactory.getInstance("XDH").generatePublic(X509EncodedKeySpec(PUBLIC_HEADER + publicKey))
+            val agreement = KeyAgreement.getInstance("XDH")
+            agreement.init(KeyPairGenerator.getInstance("XDH").generateKeyPair().private)
+            return try {
+                agreement.doPhase(key, true)
+                agreement.generateSecret().any { it != 0.toByte() }
+            } catch (_: InvalidKeyException) {
+                false // How the platform reports a low-order point.
+            }
+        }
 
         private fun rawKey(encoded: ByteArray, header: ByteArray): ByteArray {
             check(encoded.size == header.size + KEY_LENGTH && encoded.copyOf(header.size).contentEquals(header)) {
