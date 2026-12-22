@@ -1,11 +1,17 @@
 package com.orbynx.orbynx_android.app
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.net.nsd.NsdManager
+import android.os.Build
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.devices.DeviceDatabase
 import com.orbynx.orbynx_android.devices.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.ThisPhone
+import com.orbynx.orbynx_android.devices.announce
 import com.orbynx.orbynx_android.pairing.PairingService
 import com.orbynx.orbynx_android.pairing.PairingSessionValidator
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
@@ -26,6 +32,12 @@ class OrbynxApplication : Application() {
             .build()
         DeviceStorageManager(database.trustedMacs())
     }
+    val announcer by lazy {
+        PhoneAnnouncer(devices.devices, { identity.loadOrCreate().fingerprint }) { name, port ->
+            // Without the permission, returning makes it try again later.
+            if (canUseLocalNetwork()) getSystemService(NsdManager::class.java).announce(name, port)
+        }
+    }
     val pairing by lazy {
         PairingService(PairingSessionValidator(), devices, ThisPhone(this)::describe) { session ->
             val (phone, connection) = withContext(Dispatchers.IO) {
@@ -35,4 +47,8 @@ class OrbynxApplication : Application() {
             SecureChannel.initiate(connection, phone, session.publicKey)
         }
     }
+
+    /** Android 17 asks the user, when the scanner opens. Older versions always allow it. */
+    private fun canUseLocalNetwork() = Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 }

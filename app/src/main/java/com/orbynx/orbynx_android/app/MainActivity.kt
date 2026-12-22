@@ -31,12 +31,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
 import com.orbynx.orbynx_android.shared.Theme
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
@@ -47,6 +52,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(lightBars, lightBars)
         if (savedInstanceState == null) openDebugCode(intent)
         setContent { OrbynxApp(model) }
+        // Only while the app is on screen.
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.announcing.collect() } }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -9,10 +9,13 @@ import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.ThemePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +43,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.devices.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
+
+    /**
+     * Linked Macs see this phone while someone collects this. It goes on for a
+     * moment afterwards, so turning the phone doesn't make it disappear.
+     */
+    val announcing: Flow<Unit> = flow<Unit> {
+        try {
+            app.announcer.run()
+        } catch (_: SecurityError) {
+            // The home screen already says that the identity can't be read.
+        }
+    }.shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000))
 
     private var pairingJob: Job? = null
 
