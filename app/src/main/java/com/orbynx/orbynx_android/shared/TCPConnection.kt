@@ -26,8 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   payload is read.
  * - Cancelling a coroutine that waits here closes the connection, and so does
  *   a timeout. A closed connection stays closed: make a new one.
- * - Plain TCP: it does not encrypt or authenticate. The secure session will
- *   run on top of it.
+ * - Plain TCP: it does not encrypt or authenticate. `SecureChannel` does, on
+ *   top of it.
  */
 class TCPConnection(
     private val host: String,

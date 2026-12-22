@@ -1,0 +1,130 @@
+package com.orbynx.orbynx_android.communication
+
+import java.nio.charset.CharacterCodingException
+import java.text.BreakIterator
+import java.util.UUID
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** What a device says about itself. Untrusted until [isValid]. */
+@Serializable
+data class DeviceDescription(
+    val id: String,
+    val name: String,
+    val model: String,
+    val os: String,
+    /** `phone` or `tablet` from Android, `computer` from a Mac. */
+    val kind: String,
+) {
+    /** Whether every field follows the rules that both apps check. */
+    fun isValid(expectedKind: String): Boolean =
+        DEVICE_ID.matches(id) && kind == expectedKind && listOf(name, model, os).all(::isValidText)
+
+    companion object {
+        /** Longest accepted name, model or operating system, in characters as a person counts them. */
+        const val MAX_TEXT_LENGTH = 100
+
+        /** Control characters and invisible formatting, which could hide or reorder text on screen. */
+        fun isControl(codePoint: Int): Boolean =
+            Character.getType(codePoint).toByte().let { it == Character.CONTROL || it == Character.FORMAT }
+
+        private fun isValidText(text: String): Boolean {
+            val trimmed = text.trim()
+            return trimmed.isNotEmpty() && trimmed.codePoints().noneMatch(::isControl) && characterCount(trimmed) <= MAX_TEXT_LENGTH
+        }
+
+        /** An emoji counts as one, as it does on the Mac. */
+        private fun characterCount(text: String): Int {
+            val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
+            return generateSequence { characters.next().takeIf { it != BreakIterator.DONE } }.count()
+        }
+    }
+}
+
+// Outside the companion, which the generated serializer also uses.
+private val DEVICE_ID = Regex("[A-Za-z0-9._-]{1,128}")
+
+enum class RejectReason {
+    /** A user said no, or left the pairing screen. */
+    DECLINED,
+
+    /** The session ran out. The Mac's clock decides. */
+    EXPIRED,
+
+    /** Anything else, such as a changed identity. */
+    REFUSED,
+}
+
+/**
+ * A message inside a [SecureChannel]: type (1 byte) || JSON body, empty for
+ * most types. Shared contract with the Mac.
+ */
+sealed interface PeerMessage {
+    /** Phone to Mac. */
+    data class PairRequest(val sessionId: UUID, val device: DeviceDescription) : PeerMessage
+
+    /** Mac to phone. */
+    data class PairDetails(val device: DeviceDescription) : PeerMessage
+
+    /** Phone to Mac: the codes match. */
+    data object PairConfirm : PeerMessage
+
+    /** Mac to phone: both users approved. */
+    data object PairAccept : PeerMessage
+
+    /** Phone to Mac: this phone saved the Mac. */
+    data object PairStored : PeerMessage
+
+    /** Either way. */
+    data class PairReject(val reason: RejectReason) : PeerMessage
+
+    fun encode(): ByteArray = when (this) {
+        is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
+        is PairDetails -> bytes(0x02, json.encodeToString(device))
+        PairConfirm -> bytes(0x03)
+        PairAccept -> bytes(0x04)
+        PairStored -> bytes(0x05)
+        is PairReject -> bytes(0x06, json.encodeToString(PairRejectBody(reason.name.lowercase())))
+    }
+
+    companion object {
+        /** Throws [SecureChannelError.UnexpectedMessage] for an unknown type or a malformed body. */
+        fun decode(data: ByteArray): PeerMessage = try {
+            when (data.firstOrNull()?.toInt()) {
+                0x01 -> {
+                    val request = json.decodeFromString<PairRequestBody>(body(data))
+                    // Lowercase and full length only, as in the QR code.
+                    val id = UUID.fromString(request.sid)
+                    if (id.toString() != request.sid) throw SecureChannelError.UnexpectedMessage()
+                    PairRequest(id, request.device)
+                }
+                0x02 -> PairDetails(json.decodeFromString(body(data)))
+                0x03 -> PairConfirm
+                0x04 -> PairAccept
+                0x05 -> PairStored
+                0x06 -> {
+                    val reason = json.decodeFromString<PairRejectBody>(body(data)).reason
+                    PairReject(RejectReason.entries.find { it.name.lowercase() == reason } ?: RejectReason.REFUSED)
+                }
+                else -> throw SecureChannelError.UnexpectedMessage()
+            }
+        } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
+            throw SecureChannelError.UnexpectedMessage(e)
+        } catch (e: CharacterCodingException) {
+            throw SecureChannelError.UnexpectedMessage(e)
+        }
+    }
+}
+
+@Serializable
+private data class PairRequestBody(val sid: String, val device: DeviceDescription)
+
+@Serializable
+private data class PairRejectBody(val reason: String)
+
+/** New fields can be added without breaking older versions. */
+private val json = Json { ignoreUnknownKeys = true }
+
+private fun bytes(type: Byte, body: String = "") = byteArrayOf(type) + body.toByteArray()
+
+private fun body(data: ByteArray) = data.decodeToString(startIndex = 1, throwOnInvalidSequence = true)

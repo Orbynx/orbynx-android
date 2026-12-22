@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Orbynx"
 include(":app")
+include(":orbynx-noise")
+project(":orbynx-noise").projectDir = file("../orbynx-noise/packages/android")
