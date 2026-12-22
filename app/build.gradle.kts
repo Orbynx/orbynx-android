@@ -24,10 +24,10 @@ android {
 
     buildTypes {
         release {
-            optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
-            }
+            // The whole app. Limited to some packages (`packageScope`), R8 moves a
+            // Kotlin class away from the one it extends, and the app crashes on start.
+            optimization { enable = true }
+            proguardFiles("proguard-rules.pro")
         }
     }
     buildFeatures {
