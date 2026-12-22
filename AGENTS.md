@@ -6,17 +6,17 @@ Orbynx securely links a user's own devices and lets them talk directly over the 
 
 ## 1. Current state and next task
 
-**Android:** step 1 is built: QR scanner, TCP connection, echo test, saved Macs, themes. So is the phone's identity key (step 2), which nothing uses yet. See §8 for what is tested and what is not.
+**Android:** steps 1 to 4 are built: scanning, the phone's identity, the Noise handshake and pairing, up to storing the trusted Mac. Trusted Macs can be removed. See §8 for what is tested and what is not.
 
-**Mac, already built:** device identity, pairing sessions, the QR code, the TCP listener, message framing and the trusted-device store. For now its listener sends every frame straight back (echo) and does not pair anything.
+**Mac, already built:** its side of the same. Neither app can reconnect to a linked device yet.
 
 Build in this order. Finish and test each step before starting the next.
 
-1. **Connection test (done).** Scan the Mac's QR code, connect over TCP, send the frame `hello from android`, and show the reply. Done when the reply equals what was sent and the Mac's log shows the message.
-2. **Device identity (built).** Generate, protect and reload the long-term X25519 key.
-3. **Noise handshake.** Blocked until the open decisions in §9 are made, for both apps together.
-4. **Pairing.** Device details, user approval on both sides, storing the trusted Mac.
-5. **Reconnect** with the stored identity, and **revoke**.
+1. **Connection test (done, then removed).** Pairing replaced it.
+2. **Device identity (done).** Generate, protect and reload the long-term X25519 key.
+3. **Noise handshake (done).**
+4. **Pairing (done).** Device details, user approval on both sides, storing the trusted Mac. The steps were in `docs/noise-pairing-plan.md`.
+5. **Next: reconnect** with the stored identity, and **revoke**.
 
 Out of scope until all five work: file transfer, notifications, clipboard, calls, automatic discovery.
 
@@ -42,26 +42,26 @@ Update this section and §8 whenever a step is completed.
 - An IP address is not an identity. The public key is.
 - If a known Mac presents a different key, refuse and tell the user. Never accept it silently. To link it again, the user must revoke it first.
 - Pairing sessions are single use and expire. Never retry with an old QR code: scan a new one.
-- Test-message logging belongs to debug builds only, and is removed when the handshake replaces the echo.
+- Never log message contents or the six digits.
 - Compare secrets and authentication tags in constant time (`MessageDigest.isEqual`).
 
 ## 4. Contracts shared with the Mac
 
 Put every vector below in a unit test.
 
-### 4.1 QR payload, version 1
+### 4.1 QR payload, version 2
 
 ```
-orbynx://pair?v=1&sid=<uuid>&host=<host>&port=<port>&pk=<key>&exp=<unix>
+orbynx://pair?v=2&sid=<uuid>&host=<host>&port=<port>&pk=<key>&exp=<unix>
 ```
 
 | Field | Rule |
 |---|---|
-| `v` | Decimal. Only `1` is supported; reject others. |
+| `v` | Decimal. Only `2` is supported; reject others. Version 1 carried a temporary key. |
 | `sid` | Session id: a lowercase canonical UUID, exactly 36 characters. |
 | `host` | UTF-8. Every byte outside `[A-Za-z0-9-._~]` is written `%XX` in uppercase hex. |
 | `port` | Decimal, 1–65535, no sign or leading zeros. |
-| `pk` | The session's **temporary** X25519 public key: 32 raw bytes, base64url without padding, 43 characters. It is not the Mac's long-term identity. |
+| `pk` | The Mac's **long-term** X25519 identity key: 32 raw bytes, base64url without padding, 43 characters. Noise XK needs it before connecting. |
 | `exp` | Expiry in whole Unix seconds. Codes last 120 seconds. |
 
 Decoder rules:
@@ -69,12 +69,13 @@ Decoder rules:
 - Accept fields in any order. Ignore unknown fields. Reject missing or repeated ones, and any part without `=` or with an empty name.
 - `host`: reject unescaped reserved characters, lowercase hex, escapes of characters that need no escaping, invalid UTF-8, an empty host, and leading or trailing whitespace.
 - `pk`: reject padding, any other length, and text that does not re-encode to exactly the same string.
-- Expiry is separate from decoding. Reject an expired code before connecting, with its own message. The phone's clock may be wrong, so the Mac has the final say.
+- Expiry is separate from decoding. A session is valid only while `exp - now > 0`, in whole Unix seconds and with no tolerance. Reject an expired code before connecting, with its own message. The phone's clock may be wrong, so the Mac has the final say.
+- Refuse a low-order `pk` (`DeviceIdentity.isValidPublicKey`): anyone can pass a handshake with such a key, and the Noise library does not refuse it. The Mac's own decoder does not check this.
 
 Golden vector:
 
 ```
-orbynx://pair?v=1&sid=6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b&host=192.168.1.10&port=47000&pk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&exp=1798000000
+orbynx://pair?v=2&sid=6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b&host=192.168.1.10&port=47000&pk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&exp=1798000000
 ```
 
 Here `pk` is the bytes `00 01 02 … 1f`. An IPv6 host `::1` is written `%3A%3A1`.
@@ -99,7 +100,7 @@ frame = length (2 bytes, unsigned, big-endian) || payload (length bytes)
 How the Mac behaves today:
 - It listens only while its Link New Device screen is open, normally on port 47000. Always use the port from the QR code.
 - It accepts only devices on the same local network, one at a time. It closes any extra connection.
-- It closes a connection that sends no complete frame for 30 seconds.
+- It closes a connection if a handshake message or the pairing request takes longer than 10 seconds, and as soon as the pairing session ends.
 
 ### 4.3 Device identity
 
@@ -109,35 +110,13 @@ How the Mac behaves today:
 - Vector: 32 zero bytes give `66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925`.
 - If the stored key cannot be read, report an error. Never replace it silently: that would change the phone's identity.
 
-### 4.4 Pairing secret
+### 4.4 Secure channel
 
-This is what the Mac implements today. The Noise decision (§9) may replace it, so do not build on it before that is settled.
-
-```
-ikm  = X25519(phone long-term private key, pk from the QR code)
-salt = the 16 raw bytes of sid, in the order they are written
-info = UTF-8 "orbynx/pairing/v1"
-out  = HKDF-SHA256(ikm, salt, info), 32 bytes
-```
-
-- The phone sends its **long-term** identity key, not a temporary one. The Mac stores that key when the user approves.
-- Reject a key that is not 32 bytes, one equal to our own, and an all-zero X25519 result.
-
-Vector (test keys only):
-
-```
-private key A  = 32 bytes of 0x11
-private key B  = 32 bytes of 0x22
-salt           = 00112233445566778899aabbccddeeff
-info           = "orbynx/pairing/v1"
-out            = 861c2487289cd5ee6c34325b85e4e47f802bdbaa832f06e59de95db2d274042e
-```
-
-The result is the same with A's private and B's public key, or B's private and A's public key.
+The Noise session replaces the HKDF pairing secret of earlier versions. The protocol (`Noise_XK_25519_ChaChaPoly_BLAKE2s`), the message types and their order are in `../orbynx-mac/AGENTS.md`, under "Contract Android must match (secure channel)" and "Exchange invariants". Here, `SecureChannel`, `PeerMessage` and `PairingService` implement them. Keep the vectors in `PeerMessageTest` equal to the Mac's `PeerMessageTests`.
 
 ### 4.5 What the phone reports about itself
 
-The Mac rejects the pairing if any of these is invalid:
+`ThisPhone` makes these. The Mac rejects the pairing if any is invalid, and `DeviceDescription.isValid` holds the Mac to the same rules:
 
 | Field | Rule |
 |---|---|
@@ -147,7 +126,7 @@ The Mac rejects the pairing if any of these is invalid:
 | Operating system | e.g. `Android 16`. Same rule. |
 | Kind | Exactly `phone` or `tablet`. |
 
-How these are encoded inside a frame is **not defined yet**. Do not invent a format: see §9.
+They travel as JSON in the `<device>` object of §4.4.
 
 ## 5. Project facts
 
@@ -155,9 +134,12 @@ How these are encoded inside a frame is **not defined yet**. Do not invent a for
 - `minSdk` 33, `compileSdk` and `targetSdk` 37, Java 11 bytecode.
 - Android Gradle Plugin 9.5.3, Gradle 9.6.0. Versions live in `gradle/libs.versions.toml`.
 - AGP 9 compiles Kotlin itself, so do not add the `org.jetbrains.kotlin.android` plugin.
-- Compose, coroutines, Room (with KSP), CameraX and ML Kit barcode scanning.
+- Compose, coroutines, Room (with KSP), CameraX, ML Kit barcode scanning and `kotlinx-serialization-json`.
+- Noise comes from the module `:orbynx-noise` in `../orbynx-noise/packages/android` (run `cargo android` there first). Its native library loads only on a device, so JVM tests use a fake `MessageChannel`.
 - The Kotlin version is set in the root `build.gradle.kts` and must match the Compose compiler plugin.
 - Compose BOM 2026.11 and later needs the Android 37.1 platform. The project uses 37.0, so it stays on 2026.09.00 until `compileSdk` is raised.
+
+- Release builds shrink the whole app with R8. Libraries that create classes by name need a rule in `app/proguard-rules.pro` that keeps the constructor too (`{ <init>(); }`): this Gradle plugin no longer keeps it when only the class is kept. Such a problem shows only when a release build runs, so run one after adding or updating a library.
 
 Permissions and backup:
 - `CAMERA` and, on API 37 and later, `ACCESS_LOCAL_NETWORK` are requested when the scanner opens. Android 17 blocks local network access without the second one ([official guide](https://developer.android.com/privacy-and-security/local-network-permission)). Do not request it on older versions.
@@ -171,12 +153,12 @@ One folder for each area, with no nesting below it:
 app/src/main/java/com/orbynx/orbynx_android/
   app/            OrbynxApplication (creates the services), MainActivity, MainViewModel, splash, themes screen
   security/       DeviceIdentity, DeviceIdentityManager, KeystoreStorage
-  pairing/        PairingPayload, PairingService, ScanScreen, CameraScanner
-  devices/        LinkedMac, DeviceDatabase, DeviceStorageManager, DevicesScreen
-  communication/  CommunicationService, ConnectionTestScreen
+  pairing/        PairingPayload, PairingSessionValidator, PairingService, ScanScreen, CameraScanner
+  devices/        TrustedMac, ThisPhone, DeviceDatabase, DeviceStorageError, DeviceStorageManager, DevicesScreen
+  communication/  SecureChannel, PeerMessage
   shared/         TCPConnection, MessageFrame, NetworkError, LocalNetwork, theme, common UI
 app/src/test/          unit tests, same folders
-app/src/androidTest/   tests that need a device (Keystore, X25519, Room)
+app/src/androidTest/   tests that need a device (Keystore, X25519, Room, Noise)
 ```
 
 - Kotlin only. Keep protocol code (payload, framing, key derivation) free of Android classes, so it runs in fast JVM unit tests.
@@ -189,6 +171,14 @@ app/src/androidTest/   tests that need a device (Keystore, X25519, Room)
 - Screens show state from a `ViewModel`. They never touch sockets or keys.
 
 ## 7. Build and test
+
+Gradle needs Java. If the terminal reports "Unable to locate a Java Runtime", use the one in Android Studio:
+
+```bash
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+```
+
+With more than one device connected, `installDebug` installs on all of them. Set `ANDROID_SERIAL` to pick one (`adb devices` lists them).
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -208,45 +198,75 @@ Without a camera (emulator), a debug build takes the text of a QR code from adb.
 adb shell "am start -n com.orbynx.orbynx_android/.app.MainActivity --es code '<orbynx://pair?...>'"
 ```
 
+To run a release build, sign the unsigned APK for testing. It installs over a debug build and keeps its data. It ignores codes from adb, so it needs a camera:
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+```bash
+~/Library/Android/sdk/build-tools/36.0.0/apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --out app/build/outputs/apk/release/app-release-test.apk app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+```bash
+adb install -r app/build/outputs/apk/release/app-release-test.apk
+```
+
 Manual test with the Mac:
 1. In `orbynx-mac`, run `scripts/run.sh`. It starts the app and follows its log.
 2. Put the phone on the same Wi-Fi as the Mac. Guest and campus networks often block devices from reaching each other; a phone hotspot is a good fallback.
 3. Click Link New Device on the Mac and scan the code within two minutes.
-4. The Mac's log should show `Device connected from …` and `Test message (18 bytes): "hello from android"`.
+4. Both screens must show the same six digits. Confirm on both, in any order.
+5. Each device must list the other as linked. Also try They Don't Match on each side, and an expired code.
 
-Unit tests for step 1 must cover:
+Unit tests must cover:
 - The golden QR vector, and a rejected case for every decoder rule in §4.1.
 - The golden frame, maximum size, empty and oversized payloads.
 - Reading a frame that arrives one byte at a time, two frames in one read, and a connection that closes in the middle of a frame.
-- A full exchange with a local `ServerSocket` that echoes frames.
+- Every way pairing can end, on either side and at each step, and that nothing is saved unless this phone's user confirmed.
 
 ## 8. Implementation log
 
 Record what exists and which decisions were made (date, decision, reason). Keep it current: later sessions rely on it.
 
 **Services**
-- `PairingService`: `connect(scannedText)`, `cancel()` and `state`. It decodes the code, checks expiry and that the address is a private IPv4 one, connects, checks the echo and saves the Mac. The phone never creates sessions, so there is nothing for that here.
-- `CommunicationService`: owns the only connection. `connect`, `exchange` (send one message, get the next one back), `disconnect`, `state`. The Noise session belongs here. Any failed exchange ends the connection, because a late reply would be taken for the next answer.
+- `PairingSessionValidator`: `validate(scannedText)` returns the session, or throws a `PairingError`. It checks the format, that the address is a private IPv4 one, the time left, and the Mac's key. Nothing connects before it passes.
+- `PairingService`: `connect(scannedText)`, `decide(codesMatch)`, `reset()` and `state` (`Idle`, `Connecting`, `Confirm`, `WaitingForMac`, `Linked`, `Failed`). It validates the code, connects, exchanges the pairing messages and saves the Mac. The phone never creates sessions. Invariants:
+  - A Mac is saved only after this phone's user confirmed the digits **and** the Mac then sent `PairAccept`. An earlier `PairAccept` ends the pairing.
+  - It listens to the Mac while the user compares, so a decline, expiry or lost connection shows at once.
+  - Saving the Mac and sending `PairStored` belong together: leaving the screen does not stop it in between.
+  - `Linked` means that the Mac hung up normally after `PairStored`. Any other ending is `NotFinished`: this phone has the Mac, the Mac may not have this phone, and a new code repairs it.
+- `SecureChannel` (behind `MessageChannel`): the Noise handshake as initiator, then `send` and `receive` a `PeerMessage` on a `TCPConnection`. Any error closes it, and so does cancelling a call: Noise can't continue after a lost message. A finished handshake proves the Mac's key, it does not make the Mac trusted.
+- `PeerMessage`: the messages and their encoding. `DeviceDescription` is untrusted: decoding checks only its shape.
 - `TCPConnection`: frames over a socket. Cancelling or timing out closes it. Reads are not buffered, so nothing can be read after a close.
-- `DeviceStorageManager`: the only code that uses the database. A Mac that passed the echo test is stored as `CONNECTED`, which is **not** trust. Nothing sets `TRUSTED` yet. Saving by address never changes a trusted record.
+- `DeviceStorageManager`: the only code that uses the database. `devices` are the Macs approved on both devices, with their pinned key (table `trusted_macs`). `checkCanTrust`, `trust`, `revoke`. A known id with another key throws `IdentityChanged`, and a known key under another id throws `IdentityInUse`. The check and the write are one transaction. Linking again with the same id and key updates only the name, model and system. Only `PairingService` calls `trust`.
+- `ThisPhone`: what Macs are told about this phone. The id is random and kept in preferences.
 - `KeystoreStorage`: secrets in `noBackupFilesDir`, encrypted with a Keystore AES key. It never overwrites a secret.
 
-**Tested:** unit tests (payload, framing, TCP, services) and device tests (Keystore, X25519, Room) on an Android 17 emulator. The app was run there against a local echo server.
-**Confirmed by the user on 2026-12-22:** scanning the Mac app's code and exchanging the test message, on a real phone (CPH2603, Android 15).
-**Not tested yet:** a real phone with Android 17 (local network permission), and running the release build.
+**Tested:** unit tests (payload, validator, messages, framing, TCP, pairing) and device tests (Keystore, X25519, Room and its migrations, Noise) on an Android 17 emulator.
+**Checked on 2026-12-23:** the app on the emulator, with its real screens, paired with the real Mac code over TCP: the Mac approving first and last, the Mac declining, linking again, and removing the Mac. The code came from adb, not the camera.
+**Confirmed by the user on 2026-12-23:** linking a real phone (CPH2603, Android 15) with the running Mac app, with the Mac on the phone's hotspot.
+**Release build, checked on 2026-12-23 on the emulator:** it opens, keeps the phone's identity, opens the scanner, and pairs with the real Mac code (linked, declined, still linked after a restart). The QR code was a picture read by ML Kit in a test copy of the build, not the camera.
+**Not tested yet:** the release build on a real phone, a real phone with Android 17 (local network permission), and a phone whose clock is wrong (unit tests only).
 
 **Decisions**
 - **2026-12-22: JCA for cryptography, not Tink.** Tink marks its `X25519` class as alpha and not for production. JCA has X25519 from API 33, so `minSdk` is 33.
 - **2026-12-22: The identity key is encrypted by a Keystore key, not created inside Keystore.** Noise libraries usually need the raw private key. The file holds the 32-byte public key followed by the 32-byte private key.
-- **2026-12-22: Room for saved Macs.** Columns for the Mac's public key and fingerprint will be added, with a migration, when the handshake can fill them.
+- **2026-12-22: Room for saved Macs.** Every schema change needs a migration and a device test that opens a file of the old version. Commit the files in `app/schemas`.
+- **2026-12-23: Trusted Macs have their own table** (database version 2). *Reason:* every row in it was approved, so an untrusted address can never be taken for a trusted Mac.
+- **2026-12-23: The Macs saved by the old connection test are deleted** (version 3), as the user decided. They have no key, so they could never become trusted.
+- **2026-12-23: R8 shrinks the whole app**, not only some packages (`packageScope`, from the project template). *Reason:* limited to `androidx`, `kotlin` and `kotlinx`, it separated two Kotlin classes and the release build crashed on start.
 - **2026-12-22: Jetpack Compose for the UI, light only, with the Mac's four palettes and ids.**
 - **2026-12-22: CameraX with the bundled ML Kit model.** Codes are read on the phone and the scanner screen can follow the theme.
 - **2026-12-22: Only private or link-local IPv4 addresses are accepted from a QR code**, so a code cannot send the phone to an internet server. The Mac only offers IPv4 today.
 
-## 9. Open decisions
+## 9. Decisions made with the Mac
 
-Ask before settling any of these. They affect both apps.
+All were approved by the user on 2026-12-22. The reasons are in the Decisions Log of `../orbynx-mac/AGENTS.md`. Ask before changing any of them: they affect both apps.
 
-- **Noise configuration.** Noise is the preferred protocol, but the pattern, cipher and hash are not chosen. A candidate is `Noise_XK_25519_ChaChaPoly_SHA256`, where the phone learns the Mac's long-term key from the QR code. The QR code does not carry that key today, so this would need payload version 2.
-- **Message format** inside frames for the device id, identity key and device details.
-- **How the user confirms** they are linking the right device, for example by comparing a short code on both screens.
+- **Noise configuration:** `Noise_XK_25519_ChaChaPoly_BLAKE2s`, from `../orbynx-noise` on both platforms.
+- **The Mac's long-term key is in the QR code**, as payload version 2.
+- **Message format:** 1 type byte followed by JSON. On Android, `kotlinx-serialization-json`.
+- **Session time:** valid only while `exp - now > 0`, with no tolerance. The Mac checks again just before it stores the phone.
+- **User confirmation:** both users confirm the same six digits.
+- **Linking again** is allowed for the same id and key. A changed key is refused.
