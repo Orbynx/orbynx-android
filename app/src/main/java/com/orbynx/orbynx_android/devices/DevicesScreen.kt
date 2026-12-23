@@ -46,6 +46,8 @@ import com.orbynx.orbynx_android.shared.card
 @Composable
 fun DevicesScreen(
     devices: List<TrustedMac>?,
+    /** The ids of the Macs with an open session. */
+    connected: Set<String>,
     identity: PhoneIdentity,
     onLink: () -> Unit,
     onOpenThemes: () -> Unit,
@@ -82,7 +84,7 @@ fun DevicesScreen(
                 devices == null -> Unit
                 devices.isEmpty() -> item { EmptyDevices() }
                 else -> items(devices, key = { it.id }) { mac ->
-                    MacCard(mac, Modifier.animateItem(), onOpen = { onOpen(mac) }, onRemove = { removing = mac })
+                    MacCard(mac, mac.id in connected, Modifier.animateItem(), onOpen = { onOpen(mac) }, onRemove = { removing = mac })
                 }
             }
             item { Spacer(Modifier.height(8.dp)) }
@@ -132,7 +134,7 @@ private fun EmptyDevices() {
 }
 
 @Composable
-private fun MacCard(mac: TrustedMac, modifier: Modifier, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun MacCard(mac: TrustedMac, isConnected: Boolean, modifier: Modifier, onOpen: () -> Unit, onRemove: () -> Unit) {
     Column(modifier.fillMaxWidth().card().clickable(onClickLabel = "Show details", onClick = onOpen).padding(18.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTile(R.drawable.ic_laptop)
@@ -150,7 +152,7 @@ private fun MacCard(mac: TrustedMac, modifier: Modifier, onOpen: () -> Unit, onR
         }
         Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Theme.hairline))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusPill("Linked", Theme.success)
+            MacStatus(isConnected)
             Text(
                 linkedSince(mac.pairedAt),
                 Modifier.weight(1f),
@@ -161,6 +163,11 @@ private fun MacCard(mac: TrustedMac, modifier: Modifier, onOpen: () -> Unit, onR
         }
     }
 }
+
+/** Green means that an encrypted session is open. */
+@Composable
+fun MacStatus(isConnected: Boolean) =
+    if (isConnected) StatusPill("Connected", Theme.success) else StatusPill("Linked", Theme.tertiaryInk)
 
 private fun linkedSince(time: Long): String {
     val now = System.currentTimeMillis()

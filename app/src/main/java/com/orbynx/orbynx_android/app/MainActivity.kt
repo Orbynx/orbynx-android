@@ -104,14 +104,16 @@ private fun OrbynxApp(model: MainViewModel) {
                     when (current) {
                         Route.Devices -> {
                             val devices by model.devices.collectAsStateWithLifecycle()
+                            val connected by model.connected.collectAsStateWithLifecycle()
                             val identity by model.identity.collectAsStateWithLifecycle()
-                            DevicesScreen(devices, identity, model::openScanner, model::openThemes, model::openMac, model::remove)
+                            DevicesScreen(devices, connected, identity, model::openScanner, model::openThemes, model::openMac, model::remove)
                         }
                         is Route.Mac -> {
                             val devices by model.devices.collectAsStateWithLifecycle()
+                            val connected by model.connected.collectAsStateWithLifecycle()
                             val mac = devices?.firstOrNull { it.id == current.id }
                             if (mac != null) {
-                                MacScreen(mac, model::openDevices)
+                                MacScreen(mac, mac.id in connected, model::openDevices)
                             } else if (devices != null) {
                                 // It is no longer linked.
                                 LaunchedEffect(Unit) { model.openDevices() }

@@ -48,6 +48,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** `null` until the database has answered. */
     val devices: StateFlow<List<TrustedMac>?> =
         app.devices.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    /** The ids of the Macs with an open session. */
+    val connected: StateFlow<Set<String>> =
+        app.sessions.connected.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 

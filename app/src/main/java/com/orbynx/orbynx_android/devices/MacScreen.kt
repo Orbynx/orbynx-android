@@ -23,13 +23,12 @@ import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.shared.IconTile
 import com.orbynx.orbynx_android.shared.RoundIconButton
-import com.orbynx.orbynx_android.shared.StatusPill
 import com.orbynx.orbynx_android.shared.Theme
 import com.orbynx.orbynx_android.shared.card
 
 /** The page of one linked Mac: what it is, and the identity it is recognized by. Opened from its card. */
 @Composable
-fun MacScreen(mac: TrustedMac, onClose: () -> Unit) {
+fun MacScreen(mac: TrustedMac, isConnected: Boolean, onClose: () -> Unit) {
     val linked = DateUtils.formatDateTime(
         LocalContext.current,
         mac.pairedAt,
@@ -52,7 +51,7 @@ fun MacScreen(mac: TrustedMac, onClose: () -> Unit) {
             IconTile(R.drawable.ic_laptop, size = 64.dp)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(mac.name, style = Theme.headline, color = Theme.palette.ink)
-                StatusPill("Linked", Theme.success)
+                MacStatus(isConnected)
             }
         }
         InfoCard("Device") {
