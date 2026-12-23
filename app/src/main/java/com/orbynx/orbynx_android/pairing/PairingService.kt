@@ -5,9 +5,9 @@ import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.RejectReason
 import com.orbynx.orbynx_android.communication.SecureChannelError
-import com.orbynx.orbynx_android.devices.DeviceStorageError
-import com.orbynx.orbynx_android.devices.DeviceStorageManager
-import com.orbynx.orbynx_android.devices.TrustedMac
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageError
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError
 import java.io.IOException

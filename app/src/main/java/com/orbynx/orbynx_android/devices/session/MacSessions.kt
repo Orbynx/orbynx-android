@@ -1,9 +1,10 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.session
 
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import kotlinx.coroutines.CancellationException

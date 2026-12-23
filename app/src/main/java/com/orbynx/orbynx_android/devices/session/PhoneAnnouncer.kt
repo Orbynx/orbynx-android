@@ -1,7 +1,8 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.session
 
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.shared.TCPConnection
 import java.io.IOException
 import java.net.ServerSocket

@@ -1,4 +1,4 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.storage
 
 /** Why a Mac can't be trusted. The message can be shown to the user. */
 sealed class DeviceStorageError(message: String) : Exception(message) {

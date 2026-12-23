@@ -1,5 +1,6 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.MessageFrame

@@ -3,7 +3,7 @@ package com.orbynx.orbynx_android.app
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.orbynx.orbynx_android.devices.TrustedMac
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.pairing.PairingState
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.ThemePalette

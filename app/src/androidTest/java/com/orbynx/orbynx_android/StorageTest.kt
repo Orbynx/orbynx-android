@@ -5,11 +5,11 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.communication.DeviceDescription
-import com.orbynx.orbynx_android.devices.DeviceDatabase
-import com.orbynx.orbynx_android.devices.DeviceStorageError
-import com.orbynx.orbynx_android.devices.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.ThisPhone
-import com.orbynx.orbynx_android.devices.TrustedMac
+import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageError
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
 import com.orbynx.orbynx_android.security.KeystoreStorage

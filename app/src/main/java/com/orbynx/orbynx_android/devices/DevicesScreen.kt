@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.PhoneIdentity
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.shared.IconTile
 import com.orbynx.orbynx_android.shared.OrbitMark
 import com.orbynx.orbynx_android.shared.PrimaryButton

@@ -1,4 +1,4 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.storage
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow

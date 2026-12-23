@@ -1,4 +1,4 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.storage
 
 import androidx.room.Dao
 import androidx.room.Database

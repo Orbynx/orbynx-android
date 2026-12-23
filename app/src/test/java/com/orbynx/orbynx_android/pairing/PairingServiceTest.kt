@@ -5,9 +5,9 @@ import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.RejectReason
 import com.orbynx.orbynx_android.communication.SecureChannelError
-import com.orbynx.orbynx_android.devices.DeviceStorageManager
-import com.orbynx.orbynx_android.devices.FakeTrustedMacDao
-import com.orbynx.orbynx_android.devices.TrustedMac
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.pairing.PairingPayloadTest.Companion.GOLDEN
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError

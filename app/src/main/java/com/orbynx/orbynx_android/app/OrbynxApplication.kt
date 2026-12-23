@@ -7,12 +7,12 @@ import android.net.nsd.NsdManager
 import android.os.Build
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.SecureChannel
-import com.orbynx.orbynx_android.devices.DeviceDatabase
-import com.orbynx.orbynx_android.devices.DeviceStorageManager
-import com.orbynx.orbynx_android.devices.MacSessions
-import com.orbynx.orbynx_android.devices.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.ThisPhone
-import com.orbynx.orbynx_android.devices.announce
+import com.orbynx.orbynx_android.devices.session.MacSessions
+import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.devices.session.announce
+import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.pairing.PairingService
 import com.orbynx.orbynx_android.pairing.PairingSessionValidator
 import com.orbynx.orbynx_android.security.DeviceIdentityManager

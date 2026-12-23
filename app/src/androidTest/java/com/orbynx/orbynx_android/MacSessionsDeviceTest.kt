@@ -6,10 +6,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannel
-import com.orbynx.orbynx_android.devices.DeviceDatabase
-import com.orbynx.orbynx_android.devices.DeviceStorageManager
-import com.orbynx.orbynx_android.devices.MacSessions
-import com.orbynx.orbynx_android.devices.PhoneAnnouncer
+import com.orbynx.orbynx_android.devices.session.MacSessions
+import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
+import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection

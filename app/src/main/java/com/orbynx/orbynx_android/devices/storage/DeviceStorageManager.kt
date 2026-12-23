@@ -1,4 +1,4 @@
-package com.orbynx.orbynx_android.devices
+package com.orbynx.orbynx_android.devices.storage
 
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.security.DeviceIdentity

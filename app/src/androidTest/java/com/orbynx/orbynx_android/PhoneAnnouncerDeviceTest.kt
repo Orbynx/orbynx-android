@@ -5,9 +5,9 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.orbynx.orbynx_android.devices.PhoneAnnouncer
-import com.orbynx.orbynx_android.devices.TrustedMac
-import com.orbynx.orbynx_android.devices.announce
+import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.devices.session.announce
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
