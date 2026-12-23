@@ -77,7 +77,7 @@ fun OrbitMark(
             val box = Size(side * orbit.width, side * orbit.height)
             rotate(orbit.tilt) {
                 drawArc(
-                    brush = Brush.horizontalGradient(listOf(color.copy(alpha = 0.42f), color.copy(alpha = 0.08f))),
+                    brush = Brush.horizontalGradient(listOf(color.copy(alpha = if (palette.isDark) 0.7f else 0.42f), color.copy(alpha = 0.08f))),
                     startAngle = 0f,
                     sweepAngle = 360f * progress,
                     useCenter = false,
@@ -98,10 +98,12 @@ private fun Orbit.isInFront(time: Float) = sin(angle(time)) > 0
 
 private fun DrawScope.drawCore(palette: ThemePalette, radius: Float) {
     if (radius <= 0f) return
-    val shadowCenter = center + Offset(0f, radius * 0.18f)
+    // A shadow below it, or its own light all around.
+    val shadowCenter = if (palette.isDark) center else center + Offset(0f, radius * 0.18f)
+    val reach = radius * if (palette.isDark) 2.5f else 1.55f
     drawCircle(
-        Brush.radialGradient(listOf(palette.primary.copy(alpha = 0.30f), Color.Transparent), shadowCenter, radius * 1.55f),
-        radius * 1.55f,
+        Brush.radialGradient(listOf(palette.primary.copy(alpha = if (palette.isDark) 0.5f else 0.30f), Color.Transparent), shadowCenter, reach),
+        reach,
         shadowCenter,
     )
     val corner = Offset(radius, radius)
@@ -119,7 +121,8 @@ private fun DrawScope.drawSatellite(orbit: Orbit, palette: ThemePalette, time: F
     val color = orbit.color(palette)
     rotate(orbit.tilt) {
         val position = center + Offset(side * orbit.width / 2 * cos(angle), side * orbit.height / 2 * sin(angle))
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.35f), Color.Transparent), position, radius * 2f), radius * 2f, position, alpha)
+        val reach = radius * if (palette.isDark) 3f else 2f
+        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = if (palette.isDark) 0.6f else 0.35f), Color.Transparent), position, reach), reach, position, alpha)
         drawCircle(color, radius, position, alpha)
         val shine = position - Offset(radius * 0.4f, radius * 0.4f)
         drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent), shine, radius), radius, position, alpha)
