@@ -33,11 +33,11 @@ class ThisPhone(private val context: Context) {
         private const val KEY = "orbynx.installation-id"
 
         /** [text] within the rules the Mac checks, or [fallback] if nothing is left. */
-        fun printable(text: String?, fallback: String): String {
+        fun printable(text: String?, fallback: String, maxLength: Int = DeviceDescription.MAX_TEXT_LENGTH): String {
             val clean = text.orEmpty().codePoints().filter { !DeviceDescription.isControl(it) }.toArray()
             val trimmed = String(clean, 0, clean.size).trim()
             // Code points, so that no emoji is cut in half.
-            val end = trimmed.offsetByCodePoints(0, minOf(DeviceDescription.MAX_TEXT_LENGTH, trimmed.codePointCount(0, trimmed.length)))
+            val end = trimmed.offsetByCodePoints(0, minOf(maxLength, trimmed.codePointCount(0, trimmed.length)))
             return trimmed.substring(0, end).trim().ifEmpty { fallback }
         }
     }
