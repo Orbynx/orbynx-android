@@ -303,6 +303,15 @@ class PairingServiceTest {
         assertTrue(dao.rows.value.isEmpty())
     }
 
+    @Test fun sessionMessagesAreRefusedWhilePairing() = test {
+        val job = compare()
+        channel.says(PeerMessage.Ping)
+        job.join()
+        assertTrue(assertFailed<PairingError.Channel>().cause is SecureChannelError.UnexpectedMessage)
+        assertTrue(dao.rows.value.isEmpty())
+        assertTrue(channel.closed)
+    }
+
     // Connecting
 
     @Test fun badCodesNeverConnect() = test {

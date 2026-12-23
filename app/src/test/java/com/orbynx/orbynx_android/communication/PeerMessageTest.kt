@@ -44,7 +44,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x14 to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -54,6 +54,7 @@ class PeerMessageTest {
             0x02 to """{"id":null,"name":"a","model":"b","os":"c","kind":"phone"}""",
             0x02 to "$PHONE_JSON{}",
             0x06 to "", 0x06 to "{}",
+            0x10 to "", 0x10 to """{"id":"phone-1"}""",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -77,6 +78,10 @@ class PeerMessageTest {
             Triple(PeerMessage.PairReject(RejectReason.DECLINED), 0x06, """{"reason":"declined"}"""),
             Triple(PeerMessage.PairReject(RejectReason.EXPIRED), 0x06, """{"reason":"expired"}"""),
             Triple(PeerMessage.PairReject(RejectReason.REFUSED), 0x06, """{"reason":"refused"}"""),
+            Triple(PeerMessage.Hello(PHONE), 0x10, PHONE_JSON),
+            Triple(PeerMessage.Ping, 0x11, ""),
+            Triple(PeerMessage.Pong, 0x12, ""),
+            Triple(PeerMessage.NotLinked, 0x13, ""),
         )
     }
 }

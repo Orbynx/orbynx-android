@@ -58,6 +58,9 @@ enum class RejectReason {
 /**
  * A message inside a [SecureChannel]: type (1 byte) || JSON body, empty for
  * most types. Shared contract with the Mac.
+ *
+ * The `Pair` messages link two devices. The others belong to a session with a
+ * linked device. Each is refused in the other place.
  */
 sealed interface PeerMessage {
     /** Phone to Mac. */
@@ -78,6 +81,18 @@ sealed interface PeerMessage {
     /** Either way. */
     data class PairReject(val reason: RejectReason) : PeerMessage
 
+    /** Either way: the first message of a session. The sender trusts the other device. */
+    data class Hello(val device: DeviceDescription) : PeerMessage
+
+    /** Mac to phone, to check that the phone is still there. */
+    data object Ping : PeerMessage
+
+    /** Phone to Mac: the answer to [Ping]. */
+    data object Pong : PeerMessage
+
+    /** Either way: the sender does not trust the other device, or no longer does. */
+    data object NotLinked : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -85,6 +100,10 @@ sealed interface PeerMessage {
         PairAccept -> bytes(0x04)
         PairStored -> bytes(0x05)
         is PairReject -> bytes(0x06, json.encodeToString(PairRejectBody(reason.name.lowercase())))
+        is Hello -> bytes(0x10, json.encodeToString(device))
+        Ping -> bytes(0x11)
+        Pong -> bytes(0x12)
+        NotLinked -> bytes(0x13)
     }
 
     companion object {
@@ -106,6 +125,10 @@ sealed interface PeerMessage {
                     val reason = json.decodeFromString<PairRejectBody>(body(data)).reason
                     PairReject(RejectReason.entries.find { it.name.lowercase() == reason } ?: RejectReason.REFUSED)
                 }
+                0x10 -> Hello(json.decodeFromString(body(data)))
+                0x11 -> Ping
+                0x12 -> Pong
+                0x13 -> NotLinked
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
