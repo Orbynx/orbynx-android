@@ -106,6 +106,15 @@ sealed interface PeerMessage {
     /** Phone to Mac, if it subscribed to [Topic.SCREEN_TIME]. */
     data class ScreenTimeReport(val screenTime: ScreenTime) : PeerMessage
 
+    /** Mac to phone: one page of a folder. The phone answers each with [Files] or [FilesFailed]. */
+    data class ListFiles(val request: FileListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Files(val list: FileList) : PeerMessage
+
+    /** Phone to Mac. */
+    data class FilesFailed(val failure: FileListFailure) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -120,6 +129,9 @@ sealed interface PeerMessage {
         is Subscribe -> bytes(0x14, json.encodeToString(SubscribeBody(topics)))
         is Battery -> bytes(0x15, json.encodeToString(status))
         is ScreenTimeReport -> bytes(0x16, json.encodeToString(screenTime))
+        is ListFiles -> bytes(0x17, json.encodeToString(request))
+        is Files -> bytes(0x18, json.encodeToString(list))
+        is FilesFailed -> bytes(0x19, json.encodeToString(failure))
     }
 
     companion object {
@@ -148,6 +160,9 @@ sealed interface PeerMessage {
                 0x14 -> Subscribe(json.decodeFromString<SubscribeBody>(body(data)).topics)
                 0x15 -> Battery(json.decodeFromString(body(data)))
                 0x16 -> ScreenTimeReport(json.decodeFromString(body(data)))
+                0x17 -> ListFiles(json.decodeFromString(body(data)))
+                0x18 -> Files(json.decodeFromString(body(data)))
+                0x19 -> FilesFailed(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -169,6 +184,9 @@ private data class SubscribeBody(val topics: List<String>)
 
 /** New fields can be added without breaking older versions. */
 private val json = Json { ignoreUnknownKeys = true }
+
+/** How many bytes it takes in a [FileList]. */
+fun FileEntry.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
 
 private fun bytes(type: Byte, body: String = "") = byteArrayOf(type) + body.toByteArray()
 

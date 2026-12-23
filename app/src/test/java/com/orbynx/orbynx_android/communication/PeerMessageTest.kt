@@ -2,6 +2,7 @@ package com.orbynx.orbynx_android.communication
 
 import com.orbynx.orbynx_android.communication.BatteryStatus.Source
 import com.orbynx.orbynx_android.communication.BatteryStatus.State
+import com.orbynx.orbynx_android.communication.FileListFailure.Reason
 import java.util.UUID
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -55,7 +56,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x17 to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x1A to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -69,6 +70,11 @@ class PeerMessageTest {
             0x14 to "", 0x14 to "{}", 0x14 to """{"topics":"battery"}""",
             0x15 to "", 0x15 to """{"level":82}""", 0x15 to """{"level":"full","state":"full"}""",
             0x16 to "", 0x16 to """{"access":true}""", 0x16 to """{"access":true,"days":[{"date":"2026-12-23"}]}""",
+            0x17 to "", 0x17 to """{"id":1,"path":""}""", 0x17 to """{"id":1,"path":"","page":{"cursor":"a"}}""",
+            0x17 to """{"id":"1","path":null,"page":{"limit":1}}""",
+            0x18 to "", 0x18 to """{"id":1}""", 0x18 to """{"id":1,"page":{"items":[]}}""",
+            0x18 to """{"id":1,"page":{"items":[{"name":"a","kind":"link","modified":1}],"total":1}}""",
+            0x19 to "", 0x19 to """{"id":1}""",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -88,6 +94,9 @@ class PeerMessageTest {
         )
         private const val DAY_JSON =
             """{"date":"2026-12-23","seconds":5400,"hours":[0,0,0,0,0,0,0,0,0,3600,1800,0,0,0,0,0,0,0,0,0,0,0,0,0],"apps":[{"id":"com.example.reader","name":"Reader","seconds":4000},{"id":"com.example.maps","name":"Maps","seconds":1400}]}"""
+
+        private val FOLDER = FileEntry("Trips", FileEntry.Kind.FOLDER, 1_798_000_000, items = 12)
+        private val PHOTO = FileEntry("IMG_2.jpg", FileEntry.Kind.FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
 
         /** Every message, with its type byte and JSON body. */
         private val VECTORS = listOf(
@@ -109,6 +118,19 @@ class PeerMessageTest {
             Triple(PeerMessage.Battery(BatteryStatus(7, State.DISCHARGING)), 0x15, """{"level":7,"state":"discharging"}"""),
             Triple(PeerMessage.ScreenTimeReport(ScreenTime(access = false, days = emptyList())), 0x16, """{"access":false,"days":[]}"""),
             Triple(PeerMessage.ScreenTimeReport(ScreenTime(access = true, days = listOf(DAY))), 0x16, """{"access":true,"days":[$DAY_JSON]}"""),
+            Triple(PeerMessage.ListFiles(FileListRequest(1, "", PageRequest(100))), 0x17, """{"id":1,"path":"","page":{"limit":100}}"""),
+            Triple(
+                PeerMessage.ListFiles(FileListRequest(2, "DCIM/Camera", PageRequest(100, "fIMG_1.jpg"))), 0x17,
+                """{"id":2,"path":"DCIM/Camera","page":{"limit":100,"cursor":"fIMG_1.jpg"}}""",
+            ),
+            Triple(
+                PeerMessage.Files(FileList(2, Page(listOf(FOLDER, PHOTO), "fIMG_2.jpg", 240))), 0x18,
+                """{"id":2,"page":{"items":[{"name":"Trips","kind":"folder","modified":1798000000,"items":12},{"name":"IMG_2.jpg","kind":"file","modified":1798000001,"size":5000000000,"type":"image/jpeg"}],"next":"fIMG_2.jpg","total":240}}""",
+            ),
+            Triple(PeerMessage.Files(FileList(3, Page(emptyList(), total = 0))), 0x18, """{"id":3,"page":{"items":[],"total":0}}"""),
+            Triple(PeerMessage.FilesFailed(FileListFailure(4, Reason.NO_ACCESS)), 0x19, """{"id":4,"reason":"noAccess"}"""),
+            Triple(PeerMessage.FilesFailed(FileListFailure(5, Reason.NOT_FOUND)), 0x19, """{"id":5,"reason":"notFound"}"""),
+            Triple(PeerMessage.FilesFailed(FileListFailure(6, Reason.UNREADABLE)), 0x19, """{"id":6,"reason":"unreadable"}"""),
         )
     }
 }
