@@ -93,6 +93,19 @@ sealed interface PeerMessage {
     /** Either way: the sender does not trust the other device, or no longer does. */
     data object NotLinked : PeerMessage
 
+    /**
+     * Mac to phone: send the current value of each [Topic] now, and again
+     * whenever it changes. It replaces the last subscription. Unknown topics
+     * are ignored.
+     */
+    data class Subscribe(val topics: List<String>) : PeerMessage
+
+    /** Phone to Mac, if it subscribed to [Topic.BATTERY]. */
+    data class Battery(val status: BatteryStatus) : PeerMessage
+
+    /** Phone to Mac, if it subscribed to [Topic.SCREEN_TIME]. */
+    data class ScreenTimeReport(val screenTime: ScreenTime) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -104,6 +117,9 @@ sealed interface PeerMessage {
         Ping -> bytes(0x11)
         Pong -> bytes(0x12)
         NotLinked -> bytes(0x13)
+        is Subscribe -> bytes(0x14, json.encodeToString(SubscribeBody(topics)))
+        is Battery -> bytes(0x15, json.encodeToString(status))
+        is ScreenTimeReport -> bytes(0x16, json.encodeToString(screenTime))
     }
 
     companion object {
@@ -129,6 +145,9 @@ sealed interface PeerMessage {
                 0x11 -> Ping
                 0x12 -> Pong
                 0x13 -> NotLinked
+                0x14 -> Subscribe(json.decodeFromString<SubscribeBody>(body(data)).topics)
+                0x15 -> Battery(json.decodeFromString(body(data)))
+                0x16 -> ScreenTimeReport(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -144,6 +163,9 @@ private data class PairRequestBody(val sid: String, val device: DeviceDescriptio
 
 @Serializable
 private data class PairRejectBody(val reason: String)
+
+@Serializable
+private data class SubscribeBody(val topics: List<String>)
 
 /** New fields can be added without breaking older versions. */
 private val json = Json { ignoreUnknownKeys = true }
