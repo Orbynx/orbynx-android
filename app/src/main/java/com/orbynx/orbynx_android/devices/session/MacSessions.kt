@@ -9,6 +9,7 @@ import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
@@ -43,8 +44,13 @@ class MacSessions(
     /** Runs the handshake with a visitor. */
     private val openChannel: suspend (TCPConnection) -> MessageChannel,
 ) {
+    private class Session(val channel: MessageChannel) {
+        /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
+        val subscriptions = MutableSharedFlow<Set<String>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+
     /** By the Mac's id. */
-    private val sessions = MutableStateFlow<Map<String, MessageChannel>>(emptyMap())
+    private val sessions = MutableStateFlow<Map<String, Session>>(emptyMap())
 
     /** The ids of the Macs with an open session. */
     val connected: Flow<Set<String>> = sessions.map { it.keys }.distinctUntilChanged()
@@ -54,7 +60,8 @@ class MacSessions(
 
     /**
      * Runs the whole session with a visitor and returns when it is over. The
-     * caller closes [visitor] then. Call it on an IO thread.
+     * caller closes [visitor] then. Call it on an IO thread. It answers the
+     * heartbeat, and [publish] sends what the Mac subscribed to.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -90,30 +97,25 @@ class MacSessions(
     }
 
     private suspend fun hold(mac: DeviceDescription, channel: MessageChannel) {
+        val session = Session(channel)
         // It replaces a session that this phone has not noticed is dead.
-        sessions.getAndUpdate { it + (mac.id to channel) }[mac.id]?.close()
+        sessions.getAndUpdate { it + (mac.id to session) }[mac.id]?.channel?.close()
         try {
             // Only now that `unlink` can find the session, so a Mac that is being removed never keeps one.
             if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(PeerMessage.NotLinked)
             channel.send(PeerMessage.Hello(describeThisPhone()))
-            coroutineScope {
-                // Not a state flow: asking for the same topics again sends them again.
-                val subscriptions = MutableSharedFlow<Set<String>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-                val publishing = launch { publish(subscriptions, channel) }
-                listen(channel) { subscriptions.tryEmit(it) }
-                publishing.cancel()
-            }
+            listen(session)
         } finally {
-            sessions.update { if (it[mac.id] === channel) it - mac.id else it }
+            sessions.update { if (it[mac.id] === session) it - mac.id else it }
         }
     }
 
     /** Answers the Mac until it says that it removed this phone. */
-    private suspend fun listen(channel: MessageChannel, onSubscribe: (Set<String>) -> Unit) {
+    private suspend fun listen(session: Session) {
         while (true) {
-            when (val message = channel.receive(SILENCE_MILLIS)) {
-                PeerMessage.Ping -> channel.send(PeerMessage.Pong)
-                is PeerMessage.Subscribe -> onSubscribe(message.topics.toSet())
+            when (val message = session.channel.receive(SILENCE_MILLIS)) {
+                PeerMessage.Ping -> session.channel.send(PeerMessage.Pong)
+                is PeerMessage.Subscribe -> session.subscriptions.tryEmit(message.topics.toSet())
                 // The Mac stays listed until this phone's user removes it.
                 PeerMessage.NotLinked -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -122,14 +124,34 @@ class MacSessions(
     }
 
     /**
-     * Sends what the Mac subscribed to last. A new subscription stops the old
-     * publishers but never a message on its way: cancelling `send` would close
-     * the channel.
+     * Sends every connected Mac what it subscribed to, until cancelled. Without
+     * it, sessions stay open but carry no data. Run it once at a time.
+     * Cancelling it can end a session, if a message is on its way.
+     */
+    suspend fun publish(): Unit = coroutineScope {
+        val publishing = HashMap<Session, Job>()
+        sessions.collect { current ->
+            val open = current.values.toSet()
+            (publishing.keys - open).forEach { publishing.remove(it)?.cancel() }
+            open.forEach { session -> publishing.getOrPut(session) { launch { publish(session) } } }
+        }
+    }
+
+    /**
+     * A new subscription stops the old publishers but never a message on its
+     * way: cancelling `send` would close the channel.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun publish(subscriptions: Flow<Set<String>>, channel: MessageChannel) = subscriptions
-        .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
-        .collect { channel.send(it) }
+    private suspend fun publish(session: Session) = try {
+        session.subscriptions
+            .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
+            .collect { session.channel.send(it) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Only this session ends, because `listen` fails now. A Mac tries again.
+        session.channel.close()
+    }
 
     /** Stops trusting a Mac, and tells it if it is connected. */
     suspend fun unlink(macId: String) = withContext(NonCancellable) {
@@ -141,7 +163,7 @@ class MacSessions(
     }
 
     private suspend fun dismiss(macId: String) {
-        val channel = sessions.value[macId] ?: return
+        val channel = sessions.value[macId]?.channel ?: return
         try {
             withTimeoutOrNull(GOODBYE_MILLIS) { channel.send(PeerMessage.NotLinked) }
         } catch (_: NetworkError) {

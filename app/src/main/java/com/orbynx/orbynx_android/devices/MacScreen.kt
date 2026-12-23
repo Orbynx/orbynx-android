@@ -72,7 +72,7 @@ fun MacScreen(
         }
         InfoCard("Shared with your Macs") {
             Text(
-                "Sent encrypted, directly to your linked Macs, while Orbynx is open on this phone.",
+                "Sent encrypted, directly to your linked Macs, also when Orbynx is closed on this phone.",
                 style = Theme.caption,
                 color = Theme.tertiaryInk,
             )

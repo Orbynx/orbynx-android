@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,18 +58,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 
-    /**
-     * Linked Macs see this phone and can connect to it while someone collects
-     * this. It goes on for a moment afterwards, so turning the phone doesn't
-     * end the sessions.
-     */
-    val announcing: Flow<Unit> = flow<Unit> {
-        try {
-            app.announcer.run()
-        } catch (_: SecurityError) {
-            // The home screen already says that the identity can't be read.
-        }
-    }.shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000))
+    /** Whether any Mac is linked. Then the background services should run. */
+    val isLinked: Flow<Boolean> = app.devices.devices.map { it.isNotEmpty() }.distinctUntilChanged()
 
     private var pairingJob: Job? = null
 

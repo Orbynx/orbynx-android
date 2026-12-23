@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.app
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -9,8 +10,10 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -43,12 +46,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.orbynx.orbynx_android.BuildConfig
+import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.devices.MacScreen
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
 import com.orbynx.orbynx_android.shared.Theme
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -60,8 +63,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(lightBars, lightBars)
         if (savedInstanceState == null) openDebugCode(intent)
         setContent { OrbynxApp(model) }
-        // Only while the app is on screen.
-        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.announcing.collect() } }
+        // They go on when the app is closed, but only an app on screen may start them.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.isLinked.collect { if (it) ForegroundService.startAll(this@MainActivity) }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -87,6 +94,25 @@ private fun Context.openUsageAccessSettings() {
         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, "package:$packageName".toUri()))
     } catch (_: ActivityNotFoundException) {
         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    }
+}
+
+/**
+ * For the notification that says whether a Mac is connected. The background
+ * services run without it too. The system stops asking after two refusals.
+ */
+@Composable
+private fun AskForNotifications() {
+    val context = LocalContext.current
+    val request = rememberLauncherForActivityResult(RequestPermission()) { isAllowed ->
+        // The system dropped the notification that was posted before.
+        if (isAllowed) ForegroundService.startAll(context)
+    }
+    // Does nothing if it is allowed already. Saved, so turning the phone doesn't ask again.
+    var hasAsked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!hasAsked) request.launch(Manifest.permission.POST_NOTIFICATIONS)
+        hasAsked = true
     }
 }
 
@@ -121,6 +147,7 @@ private fun OrbynxApp(model: MainViewModel) {
                             val devices by model.devices.collectAsStateWithLifecycle()
                             val connected by model.connected.collectAsStateWithLifecycle()
                             val identity by model.identity.collectAsStateWithLifecycle()
+                            if (!devices.isNullOrEmpty()) AskForNotifications()
                             DevicesScreen(devices, connected, identity, model::openScanner, model::openThemes, model::openMac, model::remove)
                         }
                         is Route.Mac -> {
