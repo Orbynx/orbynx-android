@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.devices.session
 
 import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannelError
@@ -12,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -47,6 +49,9 @@ class MacSessions(
     private class Session(val channel: MessageChannel) {
         /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
         val subscriptions = MutableSharedFlow<Set<String>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+        /** Folders the Mac asked for and has not got yet. The newest matter most: its user has moved on from the others. */
+        val fileRequests = Channel<FileListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
     }
 
     /** By the Mac's id. */
@@ -61,7 +66,8 @@ class MacSessions(
     /**
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
-     * heartbeat, and [publish] sends what the Mac subscribed to.
+     * heartbeat. [publish] sends what the Mac subscribed to, and [answerFiles]
+     * the folders it asks for.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -116,6 +122,7 @@ class MacSessions(
             when (val message = session.channel.receive(SILENCE_MILLIS)) {
                 PeerMessage.Ping -> session.channel.send(PeerMessage.Pong)
                 is PeerMessage.Subscribe -> session.subscriptions.tryEmit(message.topics.toSet())
+                is PeerMessage.ListFiles -> session.fileRequests.trySend(message.request)
                 // The Mac stays listed until this phone's user removes it.
                 PeerMessage.NotLinked -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -128,12 +135,37 @@ class MacSessions(
      * it, sessions stay open but carry no data. Run it once at a time.
      * Cancelling it can end a session, if a message is on its way.
      */
-    suspend fun publish(): Unit = coroutineScope {
-        val publishing = HashMap<Session, Job>()
+    suspend fun publish() = forEachSession(::publish)
+
+    /**
+     * Answers every connected Mac that asks for a folder, until cancelled.
+     * [list] always has an answer. Apart from [answer], because a slow folder
+     * must not hold up the heartbeat. Otherwise the same rules as [publish].
+     */
+    suspend fun answerFiles(list: suspend (FileListRequest) -> PeerMessage) = forEachSession { session ->
+        for (request in session.fileRequests) session.channel.send(list(request))
+    }
+
+    /** Runs [work] for each session while it is open. If it fails, only that session ends. */
+    private suspend fun forEachSession(work: suspend (Session) -> Unit): Unit = coroutineScope {
+        val jobs = HashMap<Session, Job>()
         sessions.collect { current ->
             val open = current.values.toSet()
-            (publishing.keys - open).forEach { publishing.remove(it)?.cancel() }
-            open.forEach { session -> publishing.getOrPut(session) { launch { publish(session) } } }
+            (jobs.keys - open).forEach { jobs.remove(it)?.cancel() }
+            open.forEach { session ->
+                jobs.getOrPut(session) {
+                    launch {
+                        try {
+                            work(session)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // `listen` fails now. A Mac tries again.
+                            session.channel.close()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -142,16 +174,9 @@ class MacSessions(
      * way: cancelling `send` would close the channel.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun publish(session: Session) = try {
-        session.subscriptions
-            .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
-            .collect { session.channel.send(it) }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // Only this session ends, because `listen` fails now. A Mac tries again.
-        session.channel.close()
-    }
+    private suspend fun publish(session: Session) = session.subscriptions
+        .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
+        .collect { session.channel.send(it) }
 
     /** Stops trusting a Mac, and tells it if it is connected. */
     suspend fun unlink(macId: String) = withContext(NonCancellable) {
@@ -184,5 +209,6 @@ class MacSessions(
         /** A Mac that no longer answers must not delay its removal. */
         const val GOODBYE_MILLIS = 1_000L
         const val MAX_STRANGERS = 4
+        const val MAX_FILE_REQUESTS = 8
     }
 }

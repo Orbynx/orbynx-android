@@ -3,7 +3,11 @@ package com.orbynx.orbynx_android.devices.session
 import com.orbynx.orbynx_android.communication.BatteryStatus
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
+import com.orbynx.orbynx_android.communication.FileList
+import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.Page
+import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.ScreenTime
 import com.orbynx.orbynx_android.communication.SecureChannelError
@@ -161,7 +165,7 @@ class MacSessionsTest {
     // While it is open
 
     @Test fun otherMessagesEndTheSession() = test {
-        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept)) {
+        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept, files(1))) {
             val (channel, job) = connect()
             channel.says(message)
             job.join()
@@ -308,6 +312,61 @@ class MacSessionsTest {
         assertEquals(setOf("mac-2"), connected())
         assertEquals(battery(48), healthy.sent.value.last())
         healthyJob.cancel()
+    }
+
+    // Files
+
+    private fun listFiles(id: Int) = PeerMessage.ListFiles(FileListRequest(id, "DCIM", PageRequest(100)))
+    private fun files(id: Int) = PeerMessage.Files(FileList(id, Page(emptyList(), total = 0)))
+
+    @Test fun aMacGetsTheFoldersItAsksFor() = test {
+        val (channel, job) = connect()
+        channel.says(listFiles(1)) // Kept until the service runs.
+        runCurrent()
+        assertEquals(1, channel.sent.value.size)
+
+        val service = launch { sessions.answerFiles { files(it.id) } }
+        channel.says(listFiles(2))
+        runCurrent()
+        assertEquals(listOf(files(1), files(2)), channel.sent.value.drop(1))
+        service.cancel()
+        runCurrent()
+        assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    @Test fun aSlowFolderDoesNotHoldUpTheHeartbeat() = test {
+        val (channel, job) = connect()
+        val service = launch { sessions.answerFiles { awaitCancellation() } }
+        channel.says(listFiles(0))
+        runCurrent()
+        for (id in 1..100) channel.says(listFiles(id))
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(PeerMessage.Pong, channel.sent.value.last())
+        service.cancel()
+
+        // Only the newest are still worth an answer.
+        val next = launch { sessions.answerFiles { files(it.id) } }
+        runCurrent()
+        assertEquals((93..100).map(::files), channel.sent.value.drop(2))
+        next.cancel()
+        job.cancel()
+    }
+
+    @Test fun anAnswerThatCannotBeSentEndsOnlyThatSession() = test {
+        val service = launch { sessions.answerFiles { files(it.id) } }
+        val (channel, job) = connect()
+        channel.failsToSend = files(1)
+        channel.says(listFiles(1))
+        job.join()
+        assertTrue(connected().isEmpty())
+        val (again, againJob) = connect()
+        again.says(listFiles(2))
+        runCurrent()
+        assertEquals(files(2), again.sent.value.last())
+        service.cancel()
+        againJob.cancel()
     }
 
     // Strangers
