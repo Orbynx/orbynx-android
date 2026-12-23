@@ -1,10 +1,13 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.BatteryStatus
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.ScreenTime
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
 import com.orbynx.orbynx_android.shared.TCPConnection
@@ -13,6 +16,7 @@ import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -37,7 +41,10 @@ class MacSessionsTest {
     /** What the handshake with the next visitor gives. */
     private var handshake: suspend () -> MessageChannel = { error("no visitor expected") }
     private var handshakes = 0
-    private val sessions = MacSessions(devices, { phone }) {
+    private val battery = MutableStateFlow<PeerMessage>(battery(50))
+    private val screenTime = MutableStateFlow<PeerMessage>(PeerMessage.ScreenTimeReport(ScreenTime(false, emptyList())))
+    private val publishers = mapOf(Topic.BATTERY to battery, Topic.SCREEN_TIME to screenTime)
+    private val sessions = MacSessions(devices, { phone }, publishers) {
         handshakes += 1
         handshake()
     }
@@ -193,6 +200,70 @@ class MacSessionsTest {
         runCurrent()
         assertEquals(setOf("mac-2"), connected())
         secondJob.cancel()
+    }
+
+    // Subscriptions
+
+    private fun battery(level: Int) = PeerMessage.Battery(BatteryStatus(level, BatteryStatus.State.DISCHARGING))
+
+    @Test fun aMacGetsOnlyWhatItSubscribedTo() = runTest {
+        val (channel, job) = connect()
+        battery.value = battery(49)
+        runCurrent()
+        assertEquals("nothing before it asks", 1, channel.sent.value.size)
+
+        channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY, "from-the-future")))
+        runCurrent()
+        battery.value = battery(48)
+        runCurrent()
+        assertEquals(listOf(battery(49), battery(48)), channel.sent.value.drop(1))
+
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals("the session goes on", PeerMessage.Pong, channel.sent.value.last())
+        job.cancel()
+        runCurrent()
+        assertEquals("nobody listens any more", 0, battery.subscriptionCount.value)
+    }
+
+    @Test fun subscribingAgainReplacesAndRefreshes() = runTest {
+        val (channel, job) = connect()
+        val both = PeerMessage.Subscribe(listOf(Topic.BATTERY, Topic.SCREEN_TIME))
+        repeat(2) {
+            channel.says(both)
+            runCurrent()
+        }
+        val current = listOf(battery.value, screenTime.value)
+        assertEquals(current + current, channel.sent.value.drop(1))
+        assertEquals(1, battery.subscriptionCount.value)
+
+        channel.says(PeerMessage.Subscribe(emptyList()))
+        runCurrent()
+        battery.value = battery(12)
+        runCurrent()
+        assertEquals(5, channel.sent.value.size)
+        job.cancel()
+    }
+
+    @Test fun aMacThatLeavesEndsItsSubscription() = runTest {
+        for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(PeerMessage.NotLinked) })) {
+            val (channel, job) = connect()
+            channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
+            runCurrent()
+            assertEquals(1, battery.subscriptionCount.value)
+            leaves(channel)
+            job.join()
+            assertEquals(0, battery.subscriptionCount.value)
+            assertTrue(connected().isEmpty())
+        }
+    }
+
+    @Test fun aReportThatCannotBeSentEndsTheSession() = runTest {
+        val (channel, job) = connect()
+        channel.failsToSend = battery.value
+        channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
+        job.join()
+        assertTrue(connected().isEmpty())
     }
 
     // Strangers

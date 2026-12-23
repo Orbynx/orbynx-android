@@ -8,13 +8,20 @@ import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +35,11 @@ class MacSessions(
     private val devices: DeviceStorageManager,
     /** Blocking. */
     private val describeThisPhone: () -> DeviceDescription,
+    /**
+     * What Macs can subscribe to, by topic. Each flow starts with the current
+     * value and never fails, because that would end the session.
+     */
+    private val publishers: Map<String, Flow<PeerMessage>> = emptyMap(),
     /** Runs the handshake with a visitor. */
     private val openChannel: suspend (TCPConnection) -> MessageChannel,
 ) {
@@ -84,18 +96,40 @@ class MacSessions(
             // Only now that `unlink` can find the session, so a Mac that is being removed never keeps one.
             if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(PeerMessage.NotLinked)
             channel.send(PeerMessage.Hello(describeThisPhone()))
-            while (true) {
-                when (channel.receive(SILENCE_MILLIS)) {
-                    PeerMessage.Ping -> channel.send(PeerMessage.Pong)
-                    // The Mac's user removed this phone. The Mac stays listed until this phone's user removes it.
-                    PeerMessage.NotLinked -> return
-                    else -> throw SecureChannelError.UnexpectedMessage()
-                }
+            coroutineScope {
+                // Not a state flow: asking for the same topics again sends them again.
+                val subscriptions = MutableSharedFlow<Set<String>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                val publishing = launch { publish(subscriptions, channel) }
+                listen(channel) { subscriptions.tryEmit(it) }
+                publishing.cancel()
             }
         } finally {
             sessions.update { if (it[mac.id] === channel) it - mac.id else it }
         }
     }
+
+    /** Answers the Mac until it says that it removed this phone. */
+    private suspend fun listen(channel: MessageChannel, onSubscribe: (Set<String>) -> Unit) {
+        while (true) {
+            when (val message = channel.receive(SILENCE_MILLIS)) {
+                PeerMessage.Ping -> channel.send(PeerMessage.Pong)
+                is PeerMessage.Subscribe -> onSubscribe(message.topics.toSet())
+                // The Mac stays listed until this phone's user removes it.
+                PeerMessage.NotLinked -> return
+                else -> throw SecureChannelError.UnexpectedMessage()
+            }
+        }
+    }
+
+    /**
+     * Sends what the Mac subscribed to last. A new subscription stops the old
+     * publishers but never a message on its way: cancelling `send` would close
+     * the channel.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun publish(subscriptions: Flow<Set<String>>, channel: MessageChannel) = subscriptions
+        .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
+        .collect { channel.send(it) }
 
     /** Stops trusting a Mac, and tells it if it is connected. */
     suspend fun unlink(macId: String) = withContext(NonCancellable) {
