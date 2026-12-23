@@ -25,10 +25,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,8 +38,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.net.toUri
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,24 +54,43 @@ import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.devices.MacScreen
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
-import com.orbynx.orbynx_android.shared.Theme
+import com.orbynx.orbynx_android.shared.ThemePalette
+import com.orbynx.orbynx_android.shared.animatedPalette
+import com.orbynx.orbynx_android.shared.backdrop
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val palette = model.palette.value
+        setTheme(palette.windowTheme)
         super.onCreate(savedInstanceState)
-        val lightBars = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        enableEdgeToEdge(lightBars, lightBars)
+        val bars = if (palette.isDark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         if (savedInstanceState == null) openDebugCode(intent)
         setContent { OrbynxApp(model) }
+        lifecycleScope.launch { model.palette.collect(::applyToWindow) }
         // They go on when the app is closed, but only an app on screen may start them.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.isLinked.collect { if (it) ForegroundService.startAll(this@MainActivity) }
             }
         }
+    }
+
+    /** What Compose doesn't draw: the system's icons, the window, and the launch screen of the next start. */
+    private fun applyToWindow(palette: ThemePalette) {
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            // The scanner has its own, and nobody can pick a theme there.
+            if (model.route.value != Route.Scan) {
+                isAppearanceLightStatusBars = !palette.isDark
+                isAppearanceLightNavigationBars = !palette.isDark
+            }
+        }
+        window.setBackgroundDrawable(palette.tones.canvas.toArgb().toDrawable())
+        // The system keeps it, also after the app was closed.
+        splashScreen.setSplashScreenTheme(palette.windowTheme)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -123,20 +145,24 @@ private fun AskForNotifications() {
 
 @Composable
 private fun OrbynxApp(model: MainViewModel) {
-    val palette by model.palette.collectAsStateWithLifecycle()
+    val selectedPalette by model.palette.collectAsStateWithLifecycle()
+    val palette = animatedPalette(selectedPalette)
     val route by model.route.collectAsStateWithLifecycle()
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
-    val colors = lightColorScheme(
+    val tones = palette.tones
+    val colors = (if (palette.isDark) darkColorScheme() else lightColorScheme()).copy(
         primary = palette.primary,
+        onPrimary = tones.onAccent,
         onSurface = palette.ink,
-        surface = Theme.canvas,
-        background = Theme.canvas,
-        surfaceContainerHigh = Theme.canvas,
+        onSurfaceVariant = tones.secondaryInk,
+        surface = tones.surface,
+        background = tones.canvas,
+        surfaceContainerHigh = tones.surface,
     )
     CompositionLocalProvider(LocalPalette provides palette) {
         MaterialTheme(colors) {
-            Box(Modifier.fillMaxSize().background(Theme.canvas)) {
+            Box(Modifier.fillMaxSize().backdrop()) {
                 BackHandler(enabled = route != Route.Devices) { model.openDevices() }
                 AnimatedContent(
                     targetState = route,
@@ -183,7 +209,7 @@ private fun OrbynxApp(model: MainViewModel) {
                             val pairing by model.pairing.collectAsStateWithLifecycle()
                             ScanScreen(pairing, model::onScanned, model::decide, onScanAgain = model::openScanner, onClose = model::openDevices)
                         }
-                        Route.Themes -> ThemesScreen(palette, model::selectTheme, model::openDevices)
+                        Route.Themes -> ThemesScreen(selectedPalette, model::selectTheme, model::openDevices)
                     }
                 }
                 AnimatedVisibility(

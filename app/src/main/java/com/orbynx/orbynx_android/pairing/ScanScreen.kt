@@ -105,6 +105,7 @@ fun ScanScreen(
     // White status and navigation bar icons on the dark camera image.
     val view = LocalView.current
     val window = LocalActivity.current?.window
+    val isDark = Theme.palette.isDark
     DisposableEffect(window) {
         val bars = window?.let { WindowCompat.getInsetsController(it, view) }
         fun setLight(light: Boolean) {
@@ -112,7 +113,7 @@ fun ScanScreen(
             bars?.isAppearanceLightNavigationBars = light
         }
         setLight(false)
-        onDispose { setLight(true) }
+        onDispose { setLight(!isDark) }
     }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF0B0C0F))) {

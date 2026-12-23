@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.orbynx.orbynx_android.shared.OrbitMark
 import com.orbynx.orbynx_android.shared.Theme
+import com.orbynx.orbynx_android.shared.backdrop
 import com.orbynx.orbynx_android.shared.reduceMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,11 +62,12 @@ fun SplashScreen(onFinished: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Theme.canvas)
+            .backdrop()
             .drawBehind {
                 val middle = center - Offset(0f, 60.dp.toPx())
                 val radius = 260.dp.toPx()
-                val colors = listOf(palette.primary.copy(alpha = 0.10f), palette.secondary.copy(alpha = 0.04f), Color.Transparent)
+                val strength = if (palette.isDark) 1.8f else 1f
+                val colors = listOf(palette.primary.copy(alpha = 0.10f * strength), palette.secondary.copy(alpha = 0.04f * strength), Color.Transparent)
                 drawCircle(Brush.radialGradient(colors, middle, radius), radius, middle, alpha = core.value.coerceIn(0f, 1f))
             },
         verticalArrangement = Arrangement.Center,
