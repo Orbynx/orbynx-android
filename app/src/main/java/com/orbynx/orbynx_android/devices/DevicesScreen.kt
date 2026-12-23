@@ -2,6 +2,7 @@ package com.orbynx.orbynx_android.devices
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ fun DevicesScreen(
     identity: PhoneIdentity,
     onLink: () -> Unit,
     onOpenThemes: () -> Unit,
+    onOpen: (TrustedMac) -> Unit,
     onRemove: (TrustedMac) -> Unit,
 ) {
     var removing by remember { mutableStateOf<TrustedMac?>(null) }
@@ -80,7 +82,7 @@ fun DevicesScreen(
                 devices == null -> Unit
                 devices.isEmpty() -> item { EmptyDevices() }
                 else -> items(devices, key = { it.id }) { mac ->
-                    MacCard(mac, Modifier.animateItem()) { removing = mac }
+                    MacCard(mac, Modifier.animateItem(), onOpen = { onOpen(mac) }, onRemove = { removing = mac })
                 }
             }
             item { Spacer(Modifier.height(8.dp)) }
@@ -130,8 +132,8 @@ private fun EmptyDevices() {
 }
 
 @Composable
-private fun MacCard(mac: TrustedMac, modifier: Modifier, onRemove: () -> Unit) {
-    Column(modifier.fillMaxWidth().card().padding(18.dp)) {
+private fun MacCard(mac: TrustedMac, modifier: Modifier, onOpen: () -> Unit, onRemove: () -> Unit) {
+    Column(modifier.fillMaxWidth().card().clickable(onClickLabel = "Show details", onClick = onOpen).padding(18.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTile(R.drawable.ic_laptop)
             Column(Modifier.weight(1f)) {

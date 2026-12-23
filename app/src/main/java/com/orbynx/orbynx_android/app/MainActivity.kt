@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.devices.DevicesScreen
+import com.orbynx.orbynx_android.devices.MacScreen
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
 import com.orbynx.orbynx_android.shared.Theme
@@ -89,27 +91,37 @@ private fun OrbynxApp(model: MainViewModel) {
     CompositionLocalProvider(LocalPalette provides palette) {
         MaterialTheme(colors) {
             Box(Modifier.fillMaxSize().background(Theme.canvas)) {
-                BackHandler(enabled = route != Route.DEVICES) { model.openDevices() }
+                BackHandler(enabled = route != Route.Devices) { model.openDevices() }
                 AnimatedContent(
                     targetState = route,
                     transitionSpec = {
-                        val direction = if (targetState == Route.DEVICES) -1 else 1
+                        val direction = if (targetState == Route.Devices) -1 else 1
                         (fadeIn(tween(300)) + slideInHorizontally(tween(350)) { direction * it / 8 }) togetherWith
                             (fadeOut(tween(200)) + slideOutHorizontally(tween(350)) { -direction * it / 8 })
                     },
                     label = "route",
                 ) { current ->
                     when (current) {
-                        Route.DEVICES -> {
+                        Route.Devices -> {
                             val devices by model.devices.collectAsStateWithLifecycle()
                             val identity by model.identity.collectAsStateWithLifecycle()
-                            DevicesScreen(devices, identity, model::openScanner, model::openThemes, model::remove)
+                            DevicesScreen(devices, identity, model::openScanner, model::openThemes, model::openMac, model::remove)
                         }
-                        Route.SCAN -> {
+                        is Route.Mac -> {
+                            val devices by model.devices.collectAsStateWithLifecycle()
+                            val mac = devices?.firstOrNull { it.id == current.id }
+                            if (mac != null) {
+                                MacScreen(mac, model::openDevices)
+                            } else if (devices != null) {
+                                // It is no longer linked.
+                                LaunchedEffect(Unit) { model.openDevices() }
+                            }
+                        }
+                        Route.Scan -> {
                             val pairing by model.pairing.collectAsStateWithLifecycle()
                             ScanScreen(pairing, model::onScanned, model::decide, onScanAgain = model::openScanner, onClose = model::openDevices)
                         }
-                        Route.THEMES -> ThemesScreen(palette, model::selectTheme, model::openDevices)
+                        Route.Themes -> ThemesScreen(palette, model::selectTheme, model::openDevices)
                     }
                 }
                 AnimatedVisibility(

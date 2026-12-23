@@ -20,7 +20,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class Route { DEVICES, SCAN, THEMES }
+sealed interface Route {
+    data object Devices : Route
+
+    /** The page of the linked Mac with this id. */
+    data class Mac(val id: String) : Route
+    data object Scan : Route
+    data object Themes : Route
+}
 
 sealed interface PhoneIdentity {
     data object Loading : PhoneIdentity
@@ -32,7 +39,7 @@ sealed interface PhoneIdentity {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OrbynxApplication
 
-    private val _route = MutableStateFlow(Route.DEVICES)
+    private val _route = MutableStateFlow<Route>(Route.Devices)
     val route: StateFlow<Route> = _route.asStateFlow()
 
     private val _identity = MutableStateFlow<PhoneIdentity>(PhoneIdentity.Loading)
@@ -71,18 +78,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTheme(palette: ThemePalette) = app.themes.select(palette)
 
     fun openThemes() {
-        _route.value = Route.THEMES
+        _route.value = Route.Themes
+    }
+
+    fun openMac(mac: TrustedMac) {
+        _route.value = Route.Mac(mac.id)
     }
 
     /** Starts over with a new scan, ending any connection. */
     fun openScanner() {
         endPairing()
-        _route.value = Route.SCAN
+        _route.value = Route.Scan
     }
 
     fun openDevices() {
         endPairing()
-        _route.value = Route.DEVICES
+        _route.value = Route.Devices
     }
 
     /** The camera reports the same code many times: only the first one counts. */
