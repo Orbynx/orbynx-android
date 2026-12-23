@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ic_launcher_foreground in light colors, for the launch screen of dark palettes. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:rotation="-24">
+        <path android:pathData="M25,54a29,11.6 0 1,0 58,0a29,11.6 0 1,0 -58,0"
+            android:strokeWidth="1.4" android:strokeColor="#80F4F5F7" />
+        <path android:pathData="M78,60.5a3.2,3.2 0 1,0 -6.4,0a3.2,3.2 0 1,0 6.4,0" android:fillColor="#F4F5F7" />
+    </group>
+    <group android:pivotX="54" android:pivotY="54" android:rotation="34">
+        <path android:pathData="M29.6,54a24.4,8.7 0 1,0 48.8,0a24.4,8.7 0 1,0 -48.8,0"
+            android:strokeWidth="1.4" android:strokeColor="#B3C2A06E" />
+        <path android:pathData="M36,48.6a2.7,2.7 0 1,0 -5.4,0a2.7,2.7 0 1,0 5.4,0" android:fillColor="#C2A06E" />
+    </group>
+    <path android:pathData="M44,54a10,10 0 1,0 20,0a10,10 0 1,0 -20,0" android:fillColor="#F4F5F7" />
+</vector>

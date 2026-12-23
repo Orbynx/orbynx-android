@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The canvas of each palette in shared/Theme.kt, for the window before Compose draws. ThemePaletteTest compares them. -->
 <resources>
     <color name="canvas">#FFFFFFFF</color>
+    <color name="canvas_eclipse">#FF000000</color>
+    <color name="canvas_graphite">#FF15171B</color>
+    <color name="canvas_midnight">#FF070C18</color>
+    <color name="canvas_aurora">#FF04100D</color>
+    <color name="canvas_nebula">#FF0D0819</color>
+    <color name="canvas_ember">#FF120B08</color>
 </resources>

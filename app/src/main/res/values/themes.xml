@@ -5,4 +5,33 @@
         <item name="android:windowSplashScreenBackground">@color/canvas</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
     </style>
+
+    <!-- One for each dark palette (ThemePalette.windowTheme). -->
+    <style name="Theme.Orbynx.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_dark</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Eclipse">
+        <item name="android:windowBackground">@color/canvas_eclipse</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_eclipse</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Graphite">
+        <item name="android:windowBackground">@color/canvas_graphite</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_graphite</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Midnight">
+        <item name="android:windowBackground">@color/canvas_midnight</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_midnight</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Aurora">
+        <item name="android:windowBackground">@color/canvas_aurora</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_aurora</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Nebula">
+        <item name="android:windowBackground">@color/canvas_nebula</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_nebula</item>
+    </style>
+    <style name="Theme.Orbynx.Dark.Ember">
+        <item name="android:windowBackground">@color/canvas_ember</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas_ember</item>
+    </style>
 </resources>
