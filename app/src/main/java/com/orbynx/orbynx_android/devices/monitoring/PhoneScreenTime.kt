@@ -12,11 +12,15 @@ import com.orbynx.orbynx_android.devices.ThisPhone
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transformLatest
 
 /**
  * How long this phone's apps were on screen, from the system's usage records.
@@ -29,14 +33,23 @@ class PhoneScreenTime(private val context: Context) {
     fun isAllowed(): Boolean = context.getSystemService(AppOpsManager::class.java)
         .checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
 
-    /** The last days: now, every few minutes, and soon after the user allowed it. */
-    fun reports(): Flow<ScreenTime> = flow {
+    /** The last days: now, every few minutes, and as soon as the user allowed it or took it back. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reports(): Flow<ScreenTime> = accessChanges().transformLatest {
         while (true) {
-            val report = read()
-            emit(report)
-            delay(if (report.access) REFRESH_MILLIS else ACCESS_CHECK_MILLIS)
+            emit(read())
+            delay(REFRESH_MILLIS)
         }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    /** Once at the start, then on every change. Asking again and again would drain the battery in the background. */
+    private fun accessChanges(): Flow<Unit> = callbackFlow {
+        val system = context.getSystemService(AppOpsManager::class.java)
+        val listener = AppOpsManager.OnOpChangedListener { _, _ -> trySend(Unit) }
+        system.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, context.packageName, listener)
+        send(Unit)
+        awaitClose { system.stopWatchingMode(listener) }
+    }.conflate()
 
     /** Blocking. Reads a whole week of events. */
     fun read(): ScreenTime {
@@ -74,7 +87,6 @@ class PhoneScreenTime(private val context: Context) {
 
     private companion object {
         const val REFRESH_MILLIS = 5 * 60_000L
-        const val ACCESS_CHECK_MILLIS = 2_000L
         val NO_ACCESS = ScreenTime(access = false, days = emptyList())
     }
 }
