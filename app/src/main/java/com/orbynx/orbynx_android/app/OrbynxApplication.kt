@@ -6,8 +6,12 @@ import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.os.Build
 import androidx.room.Room
+import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannel
+import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.ThisPhone
+import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
+import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.session.announce
@@ -21,6 +25,7 @@ import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.orbynx_android.shared.ThemeStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** Creates the app's services, one of each. */
@@ -33,8 +38,15 @@ class OrbynxApplication : Application() {
             .build()
         DeviceStorageManager(database.trustedMacs())
     }
+    val screenTime by lazy { PhoneScreenTime(this) }
     val sessions by lazy {
-        MacSessions(devices, ThisPhone(this)::describe) { visitor -> SecureChannel.respond(visitor, identity.loadOrCreate()) }
+        val publishers = mapOf(
+            Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),
+            Topic.SCREEN_TIME to screenTime.reports().map(PeerMessage::ScreenTimeReport),
+        )
+        MacSessions(devices, ThisPhone(this)::describe, publishers) { visitor ->
+            SecureChannel.respond(visitor, identity.loadOrCreate())
+        }
     }
     val announcer by lazy {
         PhoneAnnouncer(devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer) { name, port ->

@@ -23,13 +23,22 @@ import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.shared.IconTile
+import com.orbynx.orbynx_android.shared.PrimaryButton
 import com.orbynx.orbynx_android.shared.RoundIconButton
+import com.orbynx.orbynx_android.shared.SecondaryButton
 import com.orbynx.orbynx_android.shared.Theme
 import com.orbynx.orbynx_android.shared.card
 
-/** The page of one linked Mac: what it is, and the identity it is recognized by. Opened from its card. */
+/** The page of one linked Mac: what it is, what it gets from this phone, and the identity it is recognized by. Opened from its card. */
 @Composable
-fun MacScreen(mac: TrustedMac, isConnected: Boolean, onClose: () -> Unit) {
+fun MacScreen(
+    mac: TrustedMac,
+    isConnected: Boolean,
+    /** Whether the user allowed it in the system settings. */
+    sharesScreenTime: Boolean,
+    onAllowScreenTime: () -> Unit,
+    onClose: () -> Unit,
+) {
     val linked = DateUtils.formatDateTime(
         LocalContext.current,
         mac.pairedAt,
@@ -60,6 +69,25 @@ fun MacScreen(mac: TrustedMac, isConnected: Boolean, onClose: () -> Unit) {
             InfoRow("Model", mac.model)
             InfoRow("System", mac.operatingSystem)
             InfoRow("Linked", linked)
+        }
+        InfoCard("Shared with your Macs") {
+            Text(
+                "Sent encrypted, directly to your linked Macs, while Orbynx is open on this phone.",
+                style = Theme.caption,
+                color = Theme.tertiaryInk,
+            )
+            InfoRow("Battery", "Level and charging")
+            InfoRow("Screen time", if (sharesScreenTime) "The last 7 days, by app" else "Not allowed yet")
+            if (sharesScreenTime) {
+                SecondaryButton("Change in Settings", onAllowScreenTime, Modifier.fillMaxWidth())
+            } else {
+                Text(
+                    "To share it, turn on Usage access for Orbynx in the system settings.",
+                    style = Theme.caption,
+                    color = Theme.tertiaryInk,
+                )
+                PrimaryButton("Allow Screen Time", onAllowScreenTime, Modifier.fillMaxWidth())
+            }
         }
         InfoCard("Identity") {
             InfoRow("Device ID", mac.id, Theme.mono)

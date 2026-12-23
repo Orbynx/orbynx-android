@@ -1,8 +1,11 @@
 package com.orbynx.orbynx_android.app
 
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -32,7 +35,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -75,6 +81,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Orbynx's own page if the phone has one, otherwise the list of apps. */
+private fun Context.openUsageAccessSettings() {
+    try {
+        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, "package:$packageName".toUri()))
+    } catch (_: ActivityNotFoundException) {
+        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    }
+}
+
 @Composable
 private fun OrbynxApp(model: MainViewModel) {
     val palette by model.palette.collectAsStateWithLifecycle()
@@ -113,7 +128,17 @@ private fun OrbynxApp(model: MainViewModel) {
                             val connected by model.connected.collectAsStateWithLifecycle()
                             val mac = devices?.firstOrNull { it.id == current.id }
                             if (mac != null) {
-                                MacScreen(mac, mac.id in connected, model::openDevices)
+                                val sharesScreenTime by model.sharesScreenTime.collectAsStateWithLifecycle()
+                                // It may have changed in the system settings.
+                                LifecycleResumeEffect(Unit) {
+                                    model.checkScreenTimeAccess()
+                                    onPauseOrDispose {}
+                                }
+                                val context = LocalContext.current
+                                MacScreen(
+                                    mac, mac.id in connected, sharesScreenTime,
+                                    onAllowScreenTime = { context.openUsageAccessSettings() }, onClose = model::openDevices,
+                                )
                             } else if (devices != null) {
                                 // It is no longer linked.
                                 LaunchedEffect(Unit) { model.openDevices() }

@@ -51,6 +51,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** The ids of the Macs with an open session. */
     val connected: StateFlow<Set<String>> =
         app.sessions.connected.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    private val _sharesScreenTime = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to read the screen time. */
+    val sharesScreenTime: StateFlow<Boolean> = _sharesScreenTime.asStateFlow()
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 
@@ -77,6 +81,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PhoneIdentity.Unavailable(e.message.orEmpty())
             }
         }
+    }
+
+    /** The system doesn't tell when the user changes it. */
+    fun checkScreenTimeAccess() {
+        _sharesScreenTime.value = app.screenTime.isAllowed()
     }
 
     fun selectTheme(palette: ThemePalette) = app.themes.select(palette)
