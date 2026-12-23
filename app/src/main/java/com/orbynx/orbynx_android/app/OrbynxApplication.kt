@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.os.Build
+import android.os.Environment
+import android.webkit.MimeTypeMap
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannel
@@ -17,6 +19,7 @@ import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
+import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.pairing.PairingService
 import com.orbynx.orbynx_android.pairing.PairingSessionValidator
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
@@ -39,6 +42,11 @@ class OrbynxApplication : Application() {
         DeviceStorageManager(database.trustedMacs())
     }
     val screenTime by lazy { PhoneScreenTime(this) }
+    val files by lazy {
+        PhoneFiles(Environment.getExternalStorageDirectory(), Environment::isExternalStorageManager) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
+        }
+    }
     val sessions by lazy {
         val publishers = mapOf(
             Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),

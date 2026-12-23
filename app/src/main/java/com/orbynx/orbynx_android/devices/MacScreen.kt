@@ -36,7 +36,10 @@ fun MacScreen(
     isConnected: Boolean,
     /** Whether the user allowed it in the system settings. */
     sharesScreenTime: Boolean,
+    /** The same for the files. */
+    sharesFiles: Boolean,
     onAllowScreenTime: () -> Unit,
+    onAllowFiles: () -> Unit,
     onClose: () -> Unit,
 ) {
     val linked = DateUtils.formatDateTime(
@@ -77,17 +80,15 @@ fun MacScreen(
                 color = Theme.tertiaryInk,
             )
             InfoRow("Battery", "Level and charging")
-            InfoRow("Screen time", if (sharesScreenTime) "The last 7 days, by app" else "Not allowed yet")
-            if (sharesScreenTime) {
-                SecondaryButton("Change in Settings", onAllowScreenTime, Modifier.fillMaxWidth())
-            } else {
-                Text(
-                    "To share it, turn on Usage access for Orbynx in the system settings.",
-                    style = Theme.caption,
-                    color = Theme.tertiaryInk,
-                )
-                PrimaryButton("Allow Screen Time", onAllowScreenTime, Modifier.fillMaxWidth())
-            }
+            SharedWithAccess(
+                "Screen time", sharesScreenTime, "The last 7 days, by app",
+                "To share it, turn on Usage access for Orbynx in the system settings.", "Allow Screen Time", onAllowScreenTime,
+            )
+            SharedWithAccess(
+                "Files", sharesFiles, "Names and details of files and folders",
+                "To browse this phone's files on your Macs, turn on All files access for Orbynx in the system settings.",
+                "Allow Files", onAllowFiles,
+            )
         }
         InfoCard("Identity") {
             InfoRow("Device ID", mac.id, Theme.mono)
@@ -98,6 +99,25 @@ fun MacScreen(
                 color = Theme.tertiaryInk,
             )
         }
+    }
+}
+
+/** Something that is shared only while the user allows it in the system settings. */
+@Composable
+private fun SharedWithAccess(
+    label: String,
+    isAllowed: Boolean,
+    whatIsShared: String,
+    howToAllow: String,
+    allow: String,
+    onOpenSettings: () -> Unit,
+) {
+    InfoRow(label, if (isAllowed) whatIsShared else "Not allowed yet")
+    if (isAllowed) {
+        SecondaryButton("Change in Settings", onOpenSettings, Modifier.fillMaxWidth())
+    } else {
+        Text(howToAllow, style = Theme.caption, color = Theme.tertiaryInk)
+        PrimaryButton(allow, onOpenSettings, Modifier.fillMaxWidth())
     }
 }
 

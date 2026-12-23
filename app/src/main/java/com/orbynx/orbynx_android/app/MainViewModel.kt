@@ -55,6 +55,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sharesScreenTime = MutableStateFlow(false)
     /** Whether this phone's user allowed Orbynx to read the screen time. */
     val sharesScreenTime: StateFlow<Boolean> = _sharesScreenTime.asStateFlow()
+
+    private val _sharesFiles = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to read the files. */
+    val sharesFiles: StateFlow<Boolean> = _sharesFiles.asStateFlow()
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 
@@ -74,8 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The system doesn't tell when the user changes it. */
-    fun checkScreenTimeAccess() {
+    fun checkAccess() {
         _sharesScreenTime.value = app.screenTime.isAllowed()
+        _sharesFiles.value = app.files.isAllowed()
     }
 
     fun selectTheme(palette: ThemePalette) = app.themes.select(palette)

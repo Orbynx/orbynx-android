@@ -115,7 +115,7 @@ abstract class ForegroundService : Service() {
          */
         fun startAll(context: Context) {
             try {
-                for (service in listOf(PresenceForegroundService::class, ReportForegroundService::class)) {
+                for (service in listOf(PresenceForegroundService::class, ReportForegroundService::class, FileForegroundService::class)) {
                     context.startForegroundService(Intent(context, service.java))
                 }
             } catch (_: ForegroundServiceStartNotAllowedException) {
@@ -131,6 +131,10 @@ class PresenceForegroundService : ForegroundService() {
 
 class ReportForegroundService : ForegroundService() {
     override fun createService() = ReportService(app.sessions)
+}
+
+class FileForegroundService : ForegroundService() {
+    override fun createService() = FileService(app.sessions, app.files)
 }
 
 /** What the notification says. */

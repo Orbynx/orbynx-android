@@ -12,6 +12,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.FileListFailure
+import com.orbynx.orbynx_android.communication.FileListRequest
+import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.communication.Topic
@@ -86,7 +89,7 @@ class ForegroundServiceDeviceTest {
             withTimeout(60_000) {
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 2 }
+                waitUntil { foregroundServices().size == 3 }
 
                 val phone = app.identity.loadOrCreate()
                 val port = findPort(PhoneAnnouncer.serviceName(phone.fingerprint))
@@ -97,6 +100,13 @@ class ForegroundServiceDeviceTest {
                 assertEquals(PeerMessage.Pong, channel.receive(5_000))
                 channel.send(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
                 assertTrue(channel.receive(5_000) is PeerMessage.Battery)
+                channel.send(PeerMessage.Subscribe(emptyList()))
+                channel.send(PeerMessage.ListFiles(FileListRequest(7, "", PageRequest(50))))
+                when (val answer = channel.receive(5_000)) {
+                    is PeerMessage.Files -> assertEquals(7, answer.list.id)
+                    is PeerMessage.FilesFailed -> assertEquals(FileListFailure(7, FileListFailure.Reason.NO_ACCESS), answer.failure)
+                    else -> throw AssertionError("$answer")
+                }
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
@@ -106,7 +116,7 @@ class ForegroundServiceDeviceTest {
                 // Linking again starts them again.
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 2 && notificationTitles() == listOf("Not connected") }
+                waitUntil { foregroundServices().size == 3 && notificationTitles() == listOf("Not connected") }
             }
         } finally {
             app.devices.revoke(mac.id)

@@ -89,12 +89,17 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Orbynx's own page if the phone has one, otherwise the list of apps. */
-private fun Context.openUsageAccessSettings() {
-    try {
-        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, "package:$packageName".toUri()))
-    } catch (_: ActivityNotFoundException) {
-        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-    }
+private fun Context.openUsageAccessSettings() =
+    openSettings(Settings.ACTION_USAGE_ACCESS_SETTINGS, Settings.ACTION_USAGE_ACCESS_SETTINGS)
+
+/** The same for "All files access". */
+private fun Context.openFileAccessSettings() =
+    openSettings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+
+private fun Context.openSettings(pageOfThisApp: String, listOfApps: String) = try {
+    startActivity(Intent(pageOfThisApp, "package:$packageName".toUri()))
+} catch (_: ActivityNotFoundException) {
+    startActivity(Intent(listOfApps))
 }
 
 /**
@@ -156,15 +161,18 @@ private fun OrbynxApp(model: MainViewModel) {
                             val mac = devices?.firstOrNull { it.id == current.id }
                             if (mac != null) {
                                 val sharesScreenTime by model.sharesScreenTime.collectAsStateWithLifecycle()
-                                // It may have changed in the system settings.
+                                val sharesFiles by model.sharesFiles.collectAsStateWithLifecycle()
+                                // They may have changed in the system settings.
                                 LifecycleResumeEffect(Unit) {
-                                    model.checkScreenTimeAccess()
+                                    model.checkAccess()
                                     onPauseOrDispose {}
                                 }
                                 val context = LocalContext.current
                                 MacScreen(
-                                    mac, mac.id in connected, sharesScreenTime,
-                                    onAllowScreenTime = { context.openUsageAccessSettings() }, onClose = model::openDevices,
+                                    mac, mac.id in connected, sharesScreenTime, sharesFiles,
+                                    onAllowScreenTime = { context.openUsageAccessSettings() },
+                                    onAllowFiles = { context.openFileAccessSettings() },
+                                    onClose = model::openDevices,
                                 )
                             } else if (devices != null) {
                                 // It is no longer linked.
