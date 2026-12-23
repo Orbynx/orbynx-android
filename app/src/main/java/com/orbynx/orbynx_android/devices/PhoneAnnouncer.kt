@@ -2,9 +2,12 @@ package com.orbynx.orbynx_android.devices
 
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import com.orbynx.orbynx_android.shared.TCPConnection
 import java.io.IOException
 import java.net.ServerSocket
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -18,16 +21,20 @@ import kotlin.coroutines.resume
 
 /**
  * Lets linked Macs see that this phone is on the network. It announces a name
- * with mDNS, and accepts connections on the port behind it: a Mac connects to
- * check that the phone is really there. The phone never looks for Macs.
+ * with mDNS, and accepts connections on the port behind it. The phone never
+ * looks for Macs.
  *
- * A visitor is unknown and gets nothing. Its connection is closed at once and
- * nothing is read from it.
+ * A visitor is unknown: anyone on the network can connect.
  */
 class PhoneAnnouncer(
     private val macs: Flow<List<TrustedMac>>,
     /** This phone's identity fingerprint. Blocking. */
     private val fingerprint: () -> String,
+    /**
+     * Talks to a visitor, on an IO thread. Its connection is closed afterwards.
+     * Cancelled when the announcement ends.
+     */
+    private val answer: suspend (TCPConnection) -> Unit,
     private val retryMillis: Long = 10_000,
     /** Keeps the name on the network until cancelled. Returns if that failed. */
     private val announce: suspend (name: String, port: Int) -> Unit,
@@ -52,25 +59,27 @@ class PhoneAnnouncer(
     private suspend fun announceOnce(name: String) = withContext(Dispatchers.IO) {
         val door = ServerSocket(0)
         coroutineScope {
-            launch { closeVisitors(door) }
+            launch { acceptVisitors(door) }
             try {
                 announce(name, door.localPort)
             } finally {
                 // Inside the scope, which waits for `accept`. Only this ends it: it ignores cancellation.
                 door.close()
+                coroutineContext.cancelChildren()
             }
         }
     }
 
-    private fun closeVisitors(door: ServerSocket) {
+    private fun CoroutineScope.acceptVisitors(door: ServerSocket) {
         while (true) {
             val visitor = try {
-                door.accept()
+                TCPConnection(door.accept())
             } catch (e: IOException) {
                 if (door.isClosed) return
                 throw e
             }
-            visitor.close()
+            // Also closed if it was cancelled before it started.
+            launch { answer(visitor) }.invokeOnCompletion { visitor.close() }
         }
     }
 

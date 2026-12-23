@@ -30,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -156,6 +157,25 @@ class StorageTest {
         val again = manager.trust(mac.copy(name = "New name", model = "Mac17,1", os = "macOS 27.0"), key)
         assertEquals(listOf("mac-1", "New name", "Mac17,1", "macOS 27.0", key.toHexString(), DeviceIdentity.fingerprint(key), 100L), row(again))
         assertEquals(listOf(row(again)), manager.devices.first().map(::row))
+    }
+
+    @Test fun describingNeverAddsAMacOrChangesItsKey() = withTrustedMacs { manager, setTime ->
+        assertFalse(manager.describe(mac, key))
+        manager.trust(mac, key)
+        setTime(300)
+        assertFalse("another key", manager.describe(mac.copy(name = "Imposter"), otherKey))
+        assertFalse("another id", manager.describe(mac.copy(id = "mac-2"), key))
+        assertEquals(mac.name.trim(), manager.find(key)?.name)
+        assertNull(manager.find(otherKey))
+
+        assertTrue(manager.describe(mac.copy(name = " New name ", model = "Mac17,1", os = "macOS 27.0"), key))
+        val stored = manager.devices.first().single()
+        assertEquals(listOf("New name", "Mac17,1", "macOS 27.0"), listOf(stored.name, stored.model, stored.operatingSystem))
+        assertEquals(key.toHexString(), stored.publicKey.toHexString())
+        assertTrue("the linked date stays", stored.pairedAt < 300)
+        manager.revoke(mac.id)
+        assertFalse(manager.describe(mac, key))
+        assertTrue(manager.devices.first().isEmpty())
     }
 
     @Test fun aChangedIdentityIsRefusedUntilRevoked() = withTrustedMacs { manager, _ ->

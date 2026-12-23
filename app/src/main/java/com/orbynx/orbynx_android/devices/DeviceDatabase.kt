@@ -30,6 +30,13 @@ interface TrustedMacDao {
     @Update
     suspend fun update(mac: TrustedMac)
 
+    /** Changes nothing and returns 0 if this id is not stored with this key. */
+    @Query(
+        "UPDATE trusted_macs SET name = :name, model = :model, operatingSystem = :operatingSystem " +
+            "WHERE id = :id AND fingerprint = :fingerprint",
+    )
+    suspend fun describe(id: String, fingerprint: String, name: String, model: String, operatingSystem: String): Int
+
     @Query("DELETE FROM trusted_macs WHERE id = :id")
     suspend fun delete(id: String)
 

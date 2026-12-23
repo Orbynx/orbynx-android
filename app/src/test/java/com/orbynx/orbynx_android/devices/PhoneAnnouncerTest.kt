@@ -2,12 +2,15 @@ package com.orbynx.orbynx_android.devices
 
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.orbynx_android.shared.MessageFrame
+import com.orbynx.orbynx_android.shared.TCPConnection
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -15,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -35,12 +39,16 @@ class PhoneAnnouncerTest {
     private val names = mutableListOf<String>()
     private var failures = 0
 
-    private val announcer = PhoneAnnouncer(macs, { fingerprint }, retryMillis = 10) { name, port ->
+    /** What the phone does with a visitor. */
+    private var answer: suspend (TCPConnection) -> Unit = {}
+    private val stopAnnouncing = Channel<Unit>()
+
+    private val announcer = PhoneAnnouncer(macs, { fingerprint }, { answer(it) }, retryMillis = 10) { name, port ->
         names += name
         if (failures-- > 0) return@PhoneAnnouncer
         this.port.value = port
         try {
-            awaitCancellation()
+            stopAnnouncing.receive()
         } finally {
             this.port.value = null
         }
@@ -81,19 +89,39 @@ class PhoneAnnouncerTest {
     }
 
     @Test
-    fun visitorsAreAcceptedAndClosedWithoutAnyData() = test {
+    fun visitorsAreAnsweredAtTheSameTimeThenClosed() = test {
+        answer = { visitor ->
+            visitor.open()
+            visitor.send(visitor.receive(5_000))
+        }
         macs.value = listOf(mac("a"))
         val job = launch { announcer.run() }
         val port = port.first { it != null }!!
-        repeat(3) { connect(port).use { assertEquals(-1, it.getInputStream().read()) } }
-        // One that says something is not read either: it sees a close or a reset.
-        connect(port).use { visitor ->
-            val answer = runCatching {
-                visitor.getOutputStream().write(ByteArray(1000))
-                visitor.getInputStream().read()
+        connect(port).use { silent ->
+            repeat(3) {
+                connect(port).use { visitor ->
+                    val hello = MessageFrame.encode("hello".toByteArray())
+                    visitor.getOutputStream().write(hello)
+                    assertArrayEquals(hello, visitor.getInputStream().readAllBytes()) // Until the phone closes it.
+                }
             }
-            assertTrue(answer.getOrDefault(-1) == -1)
+            job.cancelAndJoin()
+            assertEquals("stopping ends the others", -1, silent.getInputStream().read())
         }
+    }
+
+    /** If the announcement fails, its visitors must not keep a new one from starting. */
+    @Test
+    fun aLostAnnouncementEndsItsVisitors() = test {
+        answer = { awaitCancellation() }
+        macs.value = listOf(mac("a"))
+        val job = launch { announcer.run() }
+        val first = port.first { it != null }!!
+        connect(first).use { visitor ->
+            stopAnnouncing.send(Unit)
+            assertEquals(-1, visitor.getInputStream().read())
+        }
+        port.first { it != null && it != first }
         job.cancelAndJoin()
     }
 
@@ -119,7 +147,7 @@ class PhoneAnnouncerTest {
     @Test
     fun anUnreadableIdentityIsReported() {
         macs.value = listOf(mac("a"))
-        val broken = PhoneAnnouncer(macs, { throw SecurityError.Unreadable() }) { _, _ -> error("must not announce") }
+        val broken = PhoneAnnouncer(macs, { throw SecurityError.Unreadable() }, {}) { _, _ -> error("must not announce") }
         assertThrows(SecurityError.Unreadable::class.java) { test { broken.run() } }
     }
 }

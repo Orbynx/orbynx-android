@@ -1,13 +1,13 @@
 package com.orbynx.orbynx_android.pairing
 
 import com.orbynx.orbynx_android.communication.DeviceDescription
-import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.RejectReason
 import com.orbynx.orbynx_android.communication.SecureChannelError
 import com.orbynx.orbynx_android.devices.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.FakeTrustedMacDao
 import com.orbynx.orbynx_android.devices.TrustedMac
-import com.orbynx.orbynx_android.devices.TrustedMacDao
 import com.orbynx.orbynx_android.pairing.PairingPayloadTest.Companion.GOLDEN
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError
@@ -17,8 +17,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -29,59 +27,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingServiceTest {
-    private class FakeDao : TrustedMacDao {
-        val rows = MutableStateFlow<List<TrustedMac>>(emptyList())
-
-        /** Runs at the start of each insert. */
-        var beforeInsert: suspend () -> Unit = {}
-        override fun observeAll(): Flow<List<TrustedMac>> = rows
-        override suspend fun find(id: String) = rows.value.find { it.id == id }
-        override suspend fun findByFingerprint(fingerprint: String) = rows.value.find { it.fingerprint == fingerprint }
-        override suspend fun insert(mac: TrustedMac) {
-            beforeInsert()
-            check(rows.value.none { it.id == mac.id || it.fingerprint == mac.fingerprint })
-            rows.value += mac
-        }
-        override suspend fun update(mac: TrustedMac) {
-            rows.value = rows.value.map { if (it.id == mac.id) mac else it }
-        }
-        override suspend fun delete(id: String) {
-            rows.value = rows.value.filter { it.id != id }
-        }
-    }
-
-    /** The test plays the Mac: it says things, or hangs up with an error. */
-    private class FakeChannel : MessageChannel {
-        override val remotePublicKey = ByteArray(32) { 7 }
-        override val verificationCode = "048291"
-        val sent = MutableStateFlow<List<PeerMessage>>(emptyList())
-        val incoming = Channel<PeerMessage>(Channel.UNLIMITED)
-        var closed = false
-
-        /** The type that can no longer be sent, because the Mac is gone. */
-        var failsToSend: PeerMessage? = null
-
-        override suspend fun send(message: PeerMessage) {
-            if (message == failsToSend) {
-                incoming.close(NetworkError.ConnectionClosed())
-                throw NetworkError.ConnectionClosed()
-            }
-            sent.value += message
-        }
-        override suspend fun receive(timeoutMillis: Long) = incoming.receive()
-        override fun close() {
-            closed = true
-        }
-        suspend fun says(message: PeerMessage) = incoming.send(message)
-        fun hangsUp(error: Exception = NetworkError.ConnectionClosed()) = incoming.close(error)
-    }
-
     private val mac = DeviceDescription("mac-1", " Studio ", "Mac15,3", "macOS 27.2", "computer")
     private val phone = DeviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", "phone")
     private val sessionId = UUID.fromString("6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b")
     private val request = PeerMessage.PairRequest(sessionId, phone)
-    private val dao = FakeDao()
-    private var channel = FakeChannel()
+    private val dao = FakeTrustedMacDao()
+    private var channel = FakeMessageChannel()
     private var dialled = 0
     private var dialError: Exception? = null
 
@@ -146,7 +97,7 @@ class PairingServiceTest {
 
     @Test fun theSameMacCanBeLinkedAgain() = test {
         repeat(2) {
-            channel = FakeChannel()
+            channel = FakeMessageChannel()
             service.reset()
             val job = confirm()
             channel.says(PeerMessage.PairAccept)
@@ -205,7 +156,7 @@ class PairingServiceTest {
     @Test fun theUserFindsOutAtOnceWhenTheMacEndsIt() = test {
         for (waiting in listOf(false, true)) {
             suspend fun endsWith(end: suspend () -> Unit): PairingError {
-                channel = FakeChannel()
+                channel = FakeMessageChannel()
                 service.reset()
                 val job = if (waiting) confirm() else compare()
                 end()
@@ -247,7 +198,7 @@ class PairingServiceTest {
             { channel.hangsUp(NetworkError.TimedOut()) },
         )
         for (end in endings) {
-            channel = FakeChannel()
+            channel = FakeMessageChannel()
             service.reset()
             val job = confirm()
             channel.says(PeerMessage.PairAccept)
@@ -257,7 +208,7 @@ class PairingServiceTest {
             assertFailed<PairingError.NotFinished>()
             assertEquals("scanning again repairs it", 1, dao.rows.value.size)
         }
-        channel = FakeChannel().apply { failsToSend = PeerMessage.PairStored }
+        channel = FakeMessageChannel().apply { failsToSend = PeerMessage.PairStored }
         service.reset()
         val job = confirm()
         channel.says(PeerMessage.PairAccept)
@@ -288,7 +239,7 @@ class PairingServiceTest {
 
     @Test fun invalidDetailsAreRefused() = test {
         for (device in listOf(mac.copy(kind = "phone"), mac.copy(name = " "), mac.copy(id = "a b"), mac.copy(os = "a\u202Eb"))) {
-            channel = FakeChannel()
+            channel = FakeMessageChannel()
             channel.says(PeerMessage.PairDetails(device))
             service.connect(GOLDEN)
             assertFailed<PairingError.Channel>()
@@ -341,7 +292,7 @@ class PairingServiceTest {
 
     @Test fun leavingClosesTheConnectionAndSavesNothing() = test {
         for (waiting in listOf(false, true)) {
-            channel = FakeChannel()
+            channel = FakeMessageChannel()
             val job = if (waiting) confirm() else compare()
             job.cancelAndJoin()
             service.reset()

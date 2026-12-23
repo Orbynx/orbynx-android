@@ -42,6 +42,17 @@ class DeviceStorageManager(
         ),
     )
 
+    /** The trusted Mac that holds [publicKey], which must be proven in a handshake. */
+    suspend fun find(publicKey: ByteArray): TrustedMac? = macs.findByFingerprint(DeviceIdentity.fingerprint(publicKey))
+
+    /**
+     * Updates the name, model and system of a trusted Mac. [mac] must be
+     * validated. Returns `false` if no Mac is trusted with this id and key:
+     * unlike [trust], it never adds one.
+     */
+    suspend fun describe(mac: DeviceDescription, publicKey: ByteArray): Boolean =
+        macs.describe(mac.id, DeviceIdentity.fingerprint(publicKey), mac.name.trim(), mac.model.trim(), mac.os.trim()) > 0
+
     /** Deletes the Mac and its pinned key. It must be linked again to be trusted. */
     suspend fun revoke(id: String) = macs.delete(id)
 }

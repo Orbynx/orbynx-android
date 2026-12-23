@@ -5,6 +5,8 @@ import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.orbynx_noise.DeviceIdentity as NoiseIdentity
 import uniffi.orbynx_noise.Handshake
@@ -50,8 +52,8 @@ interface MessageChannel {
  *
  * - The handshake proves which key the peer holds. It does not make that key
  *   trusted.
- * - One coroutine sends and one receives at a time. Noise numbers its
- *   messages, so they must leave in the order they were encrypted.
+ * - Several coroutines may send, and one receives. Noise numbers its
+ *   messages, so [send] lets them leave in the order they were encrypted.
  * - Any error closes the channel, and so does cancelling a call: a message
  *   that was encrypted but not sent leaves a gap that Noise can't cross.
  */
@@ -61,8 +63,10 @@ class SecureChannel private constructor(
     override val remotePublicKey: ByteArray,
     override val verificationCode: String,
 ) : MessageChannel {
+    private val sendLock = Mutex()
+
     override suspend fun send(message: PeerMessage) = closingOnError(connection, SecureChannelError::SessionFailed) {
-        connection.send(session.encrypt(message.encode()))
+        sendLock.withLock { connection.send(session.encrypt(message.encode())) }
     }
 
     override suspend fun receive(timeoutMillis: Long): PeerMessage =
@@ -88,6 +92,23 @@ class SecureChannel private constructor(
             val config = defaultNoiseConfig()
             NoiseIdentity.fromPrivateKey(identity.privateKey, config)
                 .use { Handshake.initiator(it, remotePublicKey, config) }
+                .use { establish(connection, it, timeoutMillis) }
+        }
+
+        /**
+         * Answers a Mac that connected, as the Noise responder. Who it is, is
+         * known only now: the caller checks [remotePublicKey]. A stranger who
+         * doesn't know this phone's key fails at the first message.
+         */
+        suspend fun respond(
+            connection: TCPConnection,
+            identity: DeviceIdentity,
+            timeoutMillis: Long = 10_000,
+        ): SecureChannel = closingOnError(connection, SecureChannelError::HandshakeFailed) {
+            connection.open(timeoutMillis)
+            val config = defaultNoiseConfig()
+            NoiseIdentity.fromPrivateKey(identity.privateKey, config)
+                .use { Handshake.responder(it, config) }
                 .use { establish(connection, it, timeoutMillis) }
         }
 

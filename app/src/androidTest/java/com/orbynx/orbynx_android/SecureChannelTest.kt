@@ -46,6 +46,7 @@ class SecureChannelTest {
     private val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
     private val macIdentity = NoiseIdentity.generate(defaultNoiseConfig())
     private val phone = DeviceIdentity.generate()
+    private val macDevice = DeviceIdentity.generate()
 
     @After fun stop() = server.close()
 
@@ -136,6 +137,45 @@ class SecureChannelTest {
             launch { repeat(count) { assertEquals(PeerMessage.PairConfirm, mac.receive()) } },
         )
         jobs.forEach { it.join() }
+        channel.close()
+    }
+
+    // This phone answers
+
+    private suspend fun CoroutineScope.answer(phoneKey: ByteArray = phone.publicKey): Pair<SecureChannel, SecureChannel> {
+        val answered = async { SecureChannel.respond(TCPConnection(server.accept()), phone) }
+        val mac = SecureChannel.initiate(TCPConnection("127.0.0.1", server.localPort), macDevice, phoneKey)
+        return answered.await() to mac
+    }
+
+    @Test fun aMacCanConnectToThisPhone() = test {
+        val (channel, mac) = answer()
+        assertArrayEquals(macDevice.publicKey, channel.remotePublicKey)
+        assertArrayEquals(phone.publicKey, mac.remotePublicKey)
+        assertEquals(mac.verificationCode, channel.verificationCode)
+        mac.send(PeerMessage.Ping)
+        assertEquals(PeerMessage.Ping, channel.receive(5_000))
+        channel.send(PeerMessage.Pong)
+        assertEquals(PeerMessage.Pong, mac.receive(5_000))
+        mac.close()
+        assertFails<NetworkError.ConnectionClosed> { channel.receive(5_000) }
+    }
+
+    @Test fun aStrangerWhoDoesNotKnowThisPhonesKeyIsRefused() = test {
+        val answered = async { runCatching { SecureChannel.respond(TCPConnection(server.accept()), phone) } }
+        assertFails<NetworkError.ConnectionClosed> {
+            SecureChannel.initiate(TCPConnection("127.0.0.1", server.localPort), macDevice, DeviceIdentity.generate().publicKey)
+        }
+        val error = answered.await().exceptionOrNull()
+        assertTrue("$error", error is SecureChannelError.HandshakeFailed)
+    }
+
+    /** Noise refuses messages that arrive in another order than they were encrypted. */
+    @Test fun severalCoroutinesCanSend() = test {
+        val (channel, mac) = answer()
+        val senders = List(8) { launch(Dispatchers.Default) { repeat(200) { channel.send(PeerMessage.Pong) } } }
+        repeat(8 * 200) { assertEquals(PeerMessage.Pong, mac.receive(5_000)) }
+        senders.forEach { it.join() }
         channel.close()
     }
 

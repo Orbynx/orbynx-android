@@ -46,7 +46,7 @@ class PhoneAnnouncerDeviceTest {
         try {
             withTimeout(30_000) {
                 val mac = TrustedMac("mac", "Mac", "Mac15,3", "macOS 27.2", ByteArray(32), "f", 0)
-                val job = launch { PhoneAnnouncer(flowOf(listOf(mac)), { fingerprint }, announce = nsd::announce).run() }
+                val job = launch { PhoneAnnouncer(flowOf(listOf(mac)), { fingerprint }, {}, announce = nsd::announce).run() }
                 found.first { name in it }
                 job.cancelAndJoin()
                 found.first { name !in it }

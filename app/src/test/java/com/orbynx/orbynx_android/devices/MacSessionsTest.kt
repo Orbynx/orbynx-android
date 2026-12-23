@@ -1,0 +1,286 @@
+package com.orbynx.orbynx_android.devices
+
+import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.FakeMessageChannel
+import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.shared.TCPConnection
+import java.net.Socket
+import java.util.UUID
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The test plays the Macs. Time is virtual. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MacSessionsTest {
+    private val mac = DeviceDescription("mac-1", "Studio", "Mac15,3", "macOS 27.2", "computer")
+    private val phone = DeviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", "phone")
+    private val key = ByteArray(32) { 7 }
+    private val dao = FakeTrustedMacDao()
+    private val devices = DeviceStorageManager(dao) { 5 }
+
+    /** What the handshake with the next visitor gives. */
+    private var handshake: suspend () -> MessageChannel = { error("no visitor expected") }
+    private var handshakes = 0
+    private val sessions = MacSessions(devices, { phone }) {
+        handshakes += 1
+        handshake()
+    }
+
+    private suspend fun connected() = sessions.connected.first()
+
+    /** A visitor that finished the handshake. The job ends when the phone is done with it. */
+    private fun TestScope.visit(channel: FakeMessageChannel = FakeMessageChannel()): Pair<FakeMessageChannel, Job> {
+        handshake = { channel }
+        val job = launch { sessions.answer(TCPConnection(Socket())) }
+        runCurrent()
+        return channel to job
+    }
+
+    /** A linked Mac with an open session. */
+    private suspend fun TestScope.connect(): Pair<FakeMessageChannel, Job> {
+        devices.trust(mac, key)
+        val (channel, job) = visit()
+        channel.says(PeerMessage.Hello(mac))
+        runCurrent()
+        assertEquals(listOf(PeerMessage.Hello(phone)), channel.sent.value)
+        assertEquals(setOf("mac-1"), connected())
+        return channel to job
+    }
+
+    // Opening
+
+    @Test fun aLinkedMacGetsASession() = runTest {
+        devices.trust(mac.copy(name = "Old name", os = "macOS 26.0"), key)
+        val (channel, job) = visit()
+        assertTrue("this phone says nothing first", channel.sent.value.isEmpty())
+        assertTrue(connected().isEmpty())
+
+        channel.says(PeerMessage.Hello(mac.copy(name = " New name ")))
+        runCurrent()
+        assertEquals(setOf("mac-1"), connected())
+        val stored = dao.rows.value.single()
+        assertEquals(listOf("New name", "Mac15,3", "macOS 27.2"), listOf(stored.name, stored.model, stored.operatingSystem))
+
+        channel.says(PeerMessage.Ping)
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(listOf(PeerMessage.Hello(phone), PeerMessage.Pong, PeerMessage.Pong), channel.sent.value)
+
+        channel.hangsUp()
+        job.join()
+        assertTrue(connected().isEmpty())
+        assertEquals("it stays linked", 1, dao.rows.value.size)
+    }
+
+    @Test fun aMacThatIsNotLinkedIsToldSoAfterItsHello() = runTest {
+        devices.trust(mac, ByteArray(32) { 9 }) // The same id with another key.
+        val (channel, job) = visit()
+        assertTrue(channel.sent.value.isEmpty())
+        channel.says(PeerMessage.Hello(mac.copy(name = "Imposter")))
+        job.join()
+        assertEquals(listOf(PeerMessage.NotLinked), channel.sent.value)
+        assertTrue(connected().isEmpty())
+        assertEquals("Studio", dao.rows.value.single().name)
+    }
+
+    @Test fun aLinkedKeyNeedsItsOwnIdAndAValidDescription() = runTest {
+        devices.trust(mac, key)
+        for (device in listOf(mac.copy(id = "mac-2"), mac.copy(kind = "phone"), mac.copy(name = " "), mac.copy(name = "a\u202Eb"))) {
+            val (channel, job) = visit()
+            channel.says(PeerMessage.Hello(device))
+            job.join()
+            assertTrue("$device", channel.sent.value.isEmpty())
+            assertTrue(connected().isEmpty())
+            assertEquals("Studio", dao.rows.value.single().name)
+        }
+    }
+
+    @Test fun helloMustComeFirst() = runTest {
+        devices.trust(mac, key)
+        val others = listOf(
+            PeerMessage.Ping, PeerMessage.NotLinked, PeerMessage.PairConfirm, PeerMessage.PairRequest(UUID.randomUUID(), mac),
+        )
+        for (message in others) {
+            val (channel, job) = visit()
+            channel.says(message)
+            job.join()
+            assertTrue("$message", channel.sent.value.isEmpty())
+        }
+    }
+
+    @Test fun aFailedHandshakeEndsOnlyThatVisit() = runTest {
+        handshake = { throw SecureChannelError.HandshakeFailed() }
+        sessions.answer(TCPConnection(Socket()))
+        connect().second.cancel()
+    }
+
+    @Test fun aFailureToSaveEndsOnlyThatSession() = runTest {
+        devices.trust(mac, key)
+        dao.beforeDescribe = { throw IllegalStateException("disk full") }
+        val (channel, job) = visit()
+        channel.says(PeerMessage.Hello(mac))
+        job.join()
+        assertTrue(connected().isEmpty())
+        dao.beforeDescribe = {}
+        val (second, secondJob) = visit()
+        second.says(PeerMessage.Hello(mac))
+        runCurrent()
+        assertEquals(setOf("mac-1"), connected())
+        secondJob.cancel()
+    }
+
+    // While it is open
+
+    @Test fun otherMessagesEndTheSession() = runTest {
+        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept)) {
+            val (channel, job) = connect()
+            channel.says(message)
+            job.join()
+            assertEquals("$message", listOf(PeerMessage.Hello(phone)), channel.sent.value)
+            assertTrue(connected().isEmpty())
+        }
+    }
+
+    @Test fun silenceEndsTheSession() = runTest {
+        val (channel, job) = connect()
+        repeat(10) {
+            advanceTimeBy(24_000)
+            channel.says(PeerMessage.Ping)
+            runCurrent()
+        }
+        assertEquals(setOf("mac-1"), connected())
+        val lastPing = currentTime
+        job.join()
+        assertEquals(25_000, currentTime - lastPing)
+        assertTrue(connected().isEmpty())
+    }
+
+    @Test fun aNewSessionReplacesTheOldOne() = runTest {
+        val (old, oldJob) = connect()
+        val (new, newJob) = connect()
+        oldJob.join()
+        assertTrue(old.closed)
+        assertFalse(new.closed)
+        assertEquals("the old one must not take the new one with it", setOf("mac-1"), connected())
+        newJob.cancel()
+    }
+
+    @Test fun twoMacsCanBeConnected() = runTest {
+        val (_, firstJob) = connect()
+        val otherKey = ByteArray(32) { 8 }
+        devices.trust(mac.copy(id = "mac-2"), otherKey)
+        val (second, secondJob) = visit(FakeMessageChannel(otherKey))
+        second.says(PeerMessage.Hello(mac.copy(id = "mac-2")))
+        runCurrent()
+        assertEquals(setOf("mac-1", "mac-2"), connected())
+        firstJob.cancel()
+        runCurrent()
+        assertEquals(setOf("mac-2"), connected())
+        secondJob.cancel()
+    }
+
+    // Strangers
+
+    @Test fun fewStrangersAreHeardAtOnce() = runTest {
+        val (_, session) = connect()
+        handshakes = 0
+        handshake = { awaitCancellation() }
+        val waiting = List(4) { launch { sessions.answer(TCPConnection(Socket())) } }
+        runCurrent()
+        sessions.answer(TCPConnection(Socket())) // Returns at once.
+        assertEquals(4, handshakes)
+
+        waiting.first().cancel()
+        runCurrent()
+        val (channel, job) = visit()
+        channel.says(PeerMessage.Hello(mac))
+        runCurrent()
+        assertEquals("their places are free again", PeerMessage.Hello(phone), channel.sent.value.single())
+        job.cancel()
+        session.cancel()
+        waiting.forEach { it.cancel() }
+    }
+
+    @Test fun aSilentStrangerIsDropped() = runTest {
+        val (_, job) = visit()
+        job.join()
+        assertEquals(10_000, currentTime)
+    }
+
+    // Removing a Mac
+
+    @Test fun removingAConnectedMacTellsItFirst() = runTest {
+        val (channel, job) = connect()
+        dao.beforeDelete = { assertEquals(PeerMessage.NotLinked, channel.sent.value.last()) }
+        sessions.unlink("mac-1")
+        job.join()
+        assertTrue(channel.closed)
+        assertTrue(dao.rows.value.isEmpty())
+        assertTrue(connected().isEmpty())
+    }
+
+    @Test fun removingAMacThatIsNotConnected() = runTest {
+        devices.trust(mac, key)
+        sessions.unlink("mac-1")
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
+    @Test fun aMacThatIsGoneDoesNotDelayItsRemoval() = runTest {
+        for (goes in listOf<(FakeMessageChannel) -> Unit>({ it.isStuck = true }, { it.failsToSend = PeerMessage.NotLinked })) {
+            val (channel, job) = connect()
+            goes(channel)
+            val start = currentTime
+            sessions.unlink("mac-1")
+            assertTrue(currentTime - start <= 2_000)
+            job.join()
+            assertTrue(channel.closed)
+            assertTrue(dao.rows.value.isEmpty())
+        }
+    }
+
+    @Test fun aMacRemovedWhileItConnectsGetsNoSession() = runTest {
+        devices.trust(mac, key)
+        dao.beforeDescribe = { devices.revoke("mac-1") }
+        val (channel, job) = visit()
+        channel.says(PeerMessage.Hello(mac))
+        job.join()
+        assertEquals(listOf(PeerMessage.NotLinked), channel.sent.value)
+        assertTrue(connected().isEmpty())
+        assertTrue("it is not added again", dao.rows.value.isEmpty())
+    }
+
+    @Test fun aMacThatConnectsAgainDuringItsRemovalIsDismissedToo() = runTest {
+        val (_, oldJob) = connect()
+        lateinit var channel: FakeMessageChannel
+        lateinit var job: Job
+        dao.beforeDelete = {
+            val visit = visit()
+            channel = visit.first
+            job = visit.second
+            channel.says(PeerMessage.Hello(mac))
+            runCurrent()
+            assertEquals(PeerMessage.Hello(phone), channel.sent.value.single())
+        }
+        sessions.unlink("mac-1")
+        oldJob.join()
+        job.join()
+        assertEquals(PeerMessage.NotLinked, channel.sent.value.last())
+        assertTrue(channel.closed)
+        assertTrue(connected().isEmpty())
+        assertTrue(dao.rows.value.isEmpty())
+    }
+}

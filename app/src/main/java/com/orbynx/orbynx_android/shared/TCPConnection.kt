@@ -18,7 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * One outbound TCP connection to a Mac, carrying [MessageFrame]s.
+ * One TCP connection with a Mac, carrying [MessageFrame]s. Either side may
+ * have opened it.
  *
  * Call [open] once, then [send] and [receive] whole messages.
  *
@@ -29,12 +30,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - Plain TCP: it does not encrypt or authenticate. `SecureChannel` does, on
  *   top of it.
  */
-class TCPConnection(
-    private val host: String,
-    private val port: Int,
-    socketFactory: SocketFactory = SocketFactory.getDefault(),
+class TCPConnection private constructor(
+    private val socket: Socket,
+    /** Where to connect, or `null` if the Mac connected. */
+    private val address: (() -> InetSocketAddress)?,
 ) {
-    private val socket: Socket = socketFactory.createSocket()
+    constructor(host: String, port: Int, socketFactory: SocketFactory = SocketFactory.getDefault()) :
+        this(socketFactory.createSocket(), { InetSocketAddress(host, port) })
+
+    /** A connection that a Mac opened. [open] only prepares it. */
+    constructor(accepted: Socket) : this(accepted, null)
+
     private val sendLock = Mutex()
     private val receiveLock = Mutex()
     private lateinit var input: DataInputStream
@@ -43,7 +49,7 @@ class TCPConnection(
     suspend fun open(timeoutMillis: Long = 10_000) = blocking(timeoutMillis) {
         socket.tcpNoDelay = true
         socket.keepAlive = true
-        socket.connect(InetSocketAddress(host, port), timeoutMillis.toInt())
+        address?.let { socket.connect(it(), timeoutMillis.toInt()) }
         // Not buffered: bytes left in a buffer could be read after a close.
         input = DataInputStream(socket.getInputStream())
     }

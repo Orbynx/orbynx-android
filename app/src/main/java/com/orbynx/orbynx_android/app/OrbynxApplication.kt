@@ -9,6 +9,7 @@ import androidx.room.Room
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.devices.DeviceDatabase
 import com.orbynx.orbynx_android.devices.DeviceStorageManager
+import com.orbynx.orbynx_android.devices.MacSessions
 import com.orbynx.orbynx_android.devices.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.announce
@@ -32,8 +33,11 @@ class OrbynxApplication : Application() {
             .build()
         DeviceStorageManager(database.trustedMacs())
     }
+    val sessions by lazy {
+        MacSessions(devices, ThisPhone(this)::describe) { visitor -> SecureChannel.respond(visitor, identity.loadOrCreate()) }
+    }
     val announcer by lazy {
-        PhoneAnnouncer(devices.devices, { identity.loadOrCreate().fingerprint }) { name, port ->
+        PhoneAnnouncer(devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer) { name, port ->
             // Without the permission, returning makes it try again later.
             if (canUseLocalNetwork()) getSystemService(NsdManager::class.java).announce(name, port)
         }

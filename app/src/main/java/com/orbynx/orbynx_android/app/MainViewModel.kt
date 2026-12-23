@@ -52,8 +52,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pairing: StateFlow<PairingState> = app.pairing.state
 
     /**
-     * Linked Macs see this phone while someone collects this. It goes on for a
-     * moment afterwards, so turning the phone doesn't make it disappear.
+     * Linked Macs see this phone and can connect to it while someone collects
+     * this. It goes on for a moment afterwards, so turning the phone doesn't
+     * end the sessions.
      */
     val announcing: Flow<Unit> = flow<Unit> {
         try {
@@ -106,7 +107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun decide(codesMatch: Boolean) = app.pairing.decide(codesMatch)
 
     fun remove(mac: TrustedMac) {
-        viewModelScope.launch { app.devices.revoke(mac.id) }
+        viewModelScope.launch { app.sessions.unlink(mac.id) }
     }
 
     private fun endPairing() {
