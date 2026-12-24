@@ -8,7 +8,11 @@ import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileList
 import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.FileStart
+import com.orbynx.orbynx_android.communication.ImageRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.NotificationCommand
+import com.orbynx.orbynx_android.communication.NotificationImage
+import com.orbynx.orbynx_android.communication.NotificationResult
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
@@ -54,14 +58,14 @@ class MacSessionsTest {
     private val battery = MutableStateFlow<PeerMessage>(battery(50))
     private val screenTime = MutableStateFlow<PeerMessage>(PeerMessage.ScreenTimeReport(ScreenTime(false, emptyList())))
     private val publishers = mapOf(Topic.BATTERY to battery, Topic.SCREEN_TIME to screenTime)
-    private val sessions = MacSessions(devices, { phone }, publishers) {
+    private val sessions = MacSessions(devices, { phone }) {
         handshakes += 1
         handshake()
     }
 
     /** With both background services: one answers the Macs, the other publishes to them. */
     private fun test(body: suspend TestScope.() -> Unit) = runTest {
-        backgroundScope.launch { sessions.publish() }
+        backgroundScope.launch { sessions.publish(publishers) }
         body()
     }
 
@@ -290,7 +294,7 @@ class MacSessionsTest {
         runCurrent()
         assertEquals(listOf(PeerMessage.Hello(phone), PeerMessage.Pong), channel.sent.value)
 
-        val publishing = launch { sessions.publish() }
+        val publishing = launch { sessions.publish(publishers) }
         runCurrent()
         assertEquals("the subscription was kept", battery.value, channel.sent.value.last())
 
@@ -373,6 +377,50 @@ class MacSessionsTest {
         assertEquals(files(2), again.sent.value.last())
         service.cancel()
         againJob.cancel()
+    }
+
+    // Notifications
+
+    private fun clear(request: Int) = PeerMessage.Command(NotificationCommand.Clear(request, listOf("a".repeat(32))))
+    private fun done(request: Int) = PeerMessage.NotificationAnswer(NotificationResult(request))
+
+    @Test fun commandsAndPicturesAreAnsweredInOrder() = test {
+        val (channel, job) = connect()
+        channel.says(clear(1)) // Kept until the service runs.
+        channel.says(PeerMessage.LoadImage(ImageRequest("x")))
+        runCurrent()
+        assertEquals(1, channel.sent.value.size)
+        val service = launch { sessions.answerNotifications({ NotificationResult(it.request) }, { NotificationImage(it) }) }
+        repeat(40) {
+            channel.says(clear(2 + it))
+            runCurrent()
+        }
+        assertEquals(listOf(done(1), PeerMessage.Image(NotificationImage("x"))) + (2..41).map(::done), channel.sent.value.drop(1))
+        assertEquals(setOf("mac-1"), connected())
+        service.cancel()
+        job.cancel()
+    }
+
+    @Test fun aSlowCommandDoesNotHoldUpTheHeartbeatAndTooManyEndTheSession() = test {
+        val service = launch { sessions.answerNotifications({ awaitCancellation() }, { NotificationImage(it) }) }
+        val (channel, job) = connect()
+        for (request in 1..16) channel.says(clear(request))
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(PeerMessage.Pong, channel.sent.value.last())
+        channel.says(clear(17))
+        job.join()
+        assertTrue(connected().isEmpty())
+        service.cancel()
+    }
+
+    @Test fun aCommandOutsideTheContractEndsTheSession() = test {
+        for (command in listOf(NotificationCommand.Clear(1, emptyList()), NotificationCommand.Snooze(1, "a".repeat(32), 0))) {
+            val (channel, job) = connect()
+            channel.says(PeerMessage.Command(command))
+            job.join()
+            assertTrue(connected().isEmpty())
+        }
     }
 
     // Downloads

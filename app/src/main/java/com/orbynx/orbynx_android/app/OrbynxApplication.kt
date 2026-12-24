@@ -47,12 +47,15 @@ class OrbynxApplication : Application() {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
         }
     }
-    val sessions by lazy {
-        val publishers = mapOf(
+    /** What Macs can subscribe to, by topic. */
+    val reports by lazy {
+        mapOf(
             Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),
             Topic.SCREEN_TIME to screenTime.reports().map(PeerMessage::ScreenTimeReport),
         )
-        MacSessions(devices, ThisPhone(this)::describe, publishers) { visitor ->
+    }
+    val sessions by lazy {
+        MacSessions(devices, ThisPhone(this)::describe) { visitor ->
             SecureChannel.respond(visitor, identity.loadOrCreate())
         }
     }

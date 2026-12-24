@@ -138,7 +138,7 @@ class PresenceForegroundService : ForegroundService() {
 }
 
 class ReportForegroundService : ForegroundService() {
-    override fun createService() = ReportService(app.sessions)
+    override fun createService() = ReportService(app.sessions, app.reports)
 }
 
 class FileForegroundService : ForegroundService() {

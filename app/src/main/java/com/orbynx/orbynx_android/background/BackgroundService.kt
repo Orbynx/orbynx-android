@@ -1,11 +1,13 @@
 package com.orbynx.orbynx_android.background
 
+import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.security.SecurityError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,8 +34,12 @@ class PresenceService(private val announcer: PhoneAnnouncer) : BackgroundService
 }
 
 /** Sends the battery and the screen time to the connected Macs that subscribed to them. */
-class ReportService(private val sessions: MacSessions) : BackgroundService {
-    override suspend fun run() = sessions.publish()
+class ReportService(
+    private val sessions: MacSessions,
+    /** By topic. */
+    private val reports: Map<String, Flow<PeerMessage>>,
+) : BackgroundService {
+    override suspend fun run() = sessions.publish(reports)
 }
 
 /** Lists this phone's folders for the connected Macs that ask for them. */

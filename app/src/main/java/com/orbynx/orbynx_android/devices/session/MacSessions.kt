@@ -4,11 +4,15 @@ import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.NotificationCommand
+import com.orbynx.orbynx_android.communication.NotificationImage
+import com.orbynx.orbynx_android.communication.NotificationResult
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannelError
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -46,11 +50,6 @@ class MacSessions(
     private val devices: DeviceStorageManager,
     /** Blocking. */
     private val describeThisPhone: () -> DeviceDescription,
-    /**
-     * What Macs can subscribe to, by topic. Each flow starts with the current
-     * value and never fails, because that would end the session.
-     */
-    private val publishers: Map<String, Flow<PeerMessage>> = emptyMap(),
     /** Runs the handshake with a visitor. */
     private val openChannel: suspend (TCPConnection) -> MessageChannel,
 ) {
@@ -63,6 +62,12 @@ class MacSessions(
 
         /** Files the Mac asked for, in this order. The first is being sent. One that the Mac cancels disappears. */
         val downloads = MutableStateFlow<List<FileDownloadRequest>>(emptyList())
+
+        /** What the Mac wants with the notifications: a [PeerMessage.Command] or [PeerMessage.LoadImage], in its order. */
+        val notificationRequests = Channel<PeerMessage>(Channel.UNLIMITED)
+
+        /** Those without an answer yet. */
+        val openNotificationRequests = AtomicInteger()
     }
 
     /** By the Mac's id. */
@@ -93,7 +98,8 @@ class MacSessions(
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
      * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
-     * folders it asks for, and [sendFiles] the files it downloads.
+     * folders it asks for, [sendFiles] the files it downloads, and
+     * [answerNotifications] does what it wants with the notifications.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -157,6 +163,11 @@ class MacSessions(
                     session.downloads.update { it + message.request }
                 }
                 is PeerMessage.CancelDownload -> session.downloads.update { all -> all.filter { it.id != message.id } }
+                is PeerMessage.Command -> {
+                    if (!message.command.isValid) throw SecureChannelError.UnexpectedMessage()
+                    session.request(message)
+                }
+                is PeerMessage.LoadImage -> session.request(message)
                 // The Mac stays listed until this phone's user removes it.
                 PeerMessage.NotLinked -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -164,12 +175,21 @@ class MacSessions(
         }
     }
 
+    private fun Session.request(message: PeerMessage) {
+        if (openNotificationRequests.incrementAndGet() > NotificationCommand.MAX_OPEN) throw SecureChannelError.UnexpectedMessage()
+        notificationRequests.trySend(message)
+    }
+
     /**
      * Sends every connected Mac what it subscribed to, until cancelled. Without
-     * it, sessions stay open but carry no data. Run it once at a time.
-     * Cancelling it can end a session, if a message is on its way.
+     * it, sessions stay open but carry no data. Cancelling it can end a
+     * session, if a message is on its way.
+     *
+     * [publishers] are flows by topic. Each starts with the current value and
+     * never fails, because that would end the session. More than one can
+     * publish at a time, with different topics.
      */
-    suspend fun publish() = forEachSession(::publish)
+    suspend fun publish(publishers: Map<String, Flow<PeerMessage>>) = forEachSession { publish(it, publishers) }
 
     /**
      * Answers every connected Mac that asks for a folder, until cancelled.
@@ -192,6 +212,27 @@ class MacSessions(
             // Stops between two messages, never during one: that would close the channel.
             read(request).takeWhile { request in session.downloads.value }.collect { session.channel.send(it) }
             session.downloads.update { it - request }
+        }
+    }
+
+    /**
+     * Does what every connected Mac wants with the notifications, one after the
+     * other, until cancelled. [perform] and [image] always have an answer.
+     * Otherwise the same rules as [publish].
+     */
+    suspend fun answerNotifications(
+        perform: suspend (NotificationCommand) -> NotificationResult,
+        image: suspend (String) -> NotificationImage,
+    ) = forEachSession { session ->
+        for (request in session.notificationRequests) {
+            val answer = when (request) {
+                is PeerMessage.Command -> PeerMessage.NotificationAnswer(perform(request.command))
+                is PeerMessage.LoadImage -> PeerMessage.Image(image(request.request.id))
+                else -> continue
+            }
+            // Before the answer, because the Mac may use it for the next request at once.
+            session.openNotificationRequests.decrementAndGet()
+            session.channel.send(answer)
         }
     }
 
@@ -223,7 +264,7 @@ class MacSessions(
      * way: cancelling `send` would close the channel.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun publish(session: Session) = session.subscriptions
+    private suspend fun publish(session: Session, publishers: Map<String, Flow<PeerMessage>>) = session.subscriptions
         .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
         .collect { session.channel.send(it) }
 
