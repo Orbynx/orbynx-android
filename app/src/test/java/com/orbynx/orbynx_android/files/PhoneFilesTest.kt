@@ -1,15 +1,23 @@
 package com.orbynx.orbynx_android.files
 
+import com.orbynx.orbynx_android.communication.FileData
+import com.orbynx.orbynx_android.communication.FileDownloadFailure
+import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileEntry
 import com.orbynx.orbynx_android.communication.FileList
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListFailure.Reason
 import com.orbynx.orbynx_android.communication.FileListRequest
+import com.orbynx.orbynx_android.communication.FileStart
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import java.io.File
 import java.nio.file.Files
+import kotlin.random.Random
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -156,5 +164,85 @@ class PhoneFilesTest {
 
     @Test fun aCursorThatThisPhoneNeverSentIsRefused() {
         for (cursor in listOf("", "x", "5")) assertFails(Reason.UNREADABLE, "", cursor)
+    }
+
+    // Reading a file
+
+    private fun read(path: String, offset: Long = 0) = runBlocking { files.read(FileDownloadRequest(9, path, offset)).toList() }
+
+    private fun failure(reason: FileDownloadFailure.Reason) = PeerMessage.DownloadFailed(FileDownloadFailure(9, reason))
+
+    private fun content(answer: List<PeerMessage>) =
+        answer.filterIsInstance<PeerMessage.Data>().fold(byteArrayOf()) { all, part -> all + part.data.bytes }
+
+    /** Sizes around the length of a chunk, which is not a power of two. */
+    @Test fun aFileArrivesWhole() {
+        for (size in listOf(0, 1, FileData.CHUNK_LENGTH - 1, FileData.CHUNK_LENGTH, FileData.CHUNK_LENGTH + 1, 500_000)) {
+            val bytes = Random(size).nextBytes(size)
+            File(root, "a b.bin").apply { writeBytes(bytes); setLastModified(1_798_000_000_999) }
+            val answer = read("a b.bin")
+            assertEquals(PeerMessage.Start(FileStart(9, size.toLong(), 1_798_000_000)), answer.first())
+            assertEquals(PeerMessage.End(9), answer.last())
+            assertEquals((size + FileData.CHUNK_LENGTH - 1) / FileData.CHUNK_LENGTH, answer.size - 2)
+            assertTrue("$size", bytes.contentEquals(content(answer)))
+        }
+    }
+
+    @Test fun theRestOfAFileFollowsAnEarlierPart() {
+        val bytes = Random(1).nextBytes(200_000)
+        File(root, "in").mkdir()
+        File(root, "in/file").writeBytes(bytes)
+        for (offset in listOf(1, 61_440, 199_999, 200_000)) {
+            val answer = read("in/file", offset.toLong())
+            assertEquals("the size is that of the whole file", 200_000, (answer.first() as PeerMessage.Start).start.size)
+            assertTrue("$offset", bytes.copyOfRange(offset, bytes.size).contentEquals(content(answer)))
+        }
+        for (offset in listOf(200_001L, -1, Long.MAX_VALUE, Long.MIN_VALUE)) {
+            assertEquals(listOf(failure(FileDownloadFailure.Reason.CHANGED)), read("in/file", offset))
+        }
+    }
+
+    @Test fun nothingOutsideTheStorageCanBeRead() {
+        val outside = temporary.newFolder("storage-2")
+        File(outside, "secret").writeText("x")
+        File(root, "in").mkdir()
+        Files.createSymbolicLink(File(root, "link").toPath(), File(outside, "secret").toPath())
+        Files.createSymbolicLink(File(root, "folder").toPath(), outside.toPath())
+        val paths = listOf(
+            "../storage-2/secret", "in/../../storage-2/secret", File(outside, "secret").path, "link", "folder/secret",
+            "missing", "in", "", "in/", "in\u0000",
+        )
+        for (path in paths) assertEquals(path, listOf(failure(FileDownloadFailure.Reason.NOT_FOUND)), read(path))
+    }
+
+    @Test fun withoutAccessNoFileIsRead() {
+        File(root, "file").writeText("x")
+        isAllowed = false
+        assertEquals(listOf(failure(FileDownloadFailure.Reason.NO_ACCESS)), read("file"))
+    }
+
+    /** A Mac must never keep a file that is half old and half new. */
+    @Test fun aFileThatChangesOnTheWayFails() {
+        val changes = listOf<(File) -> Unit>(
+            { it.appendText("more") }, { it.writeText("short") }, { it.delete() }, { it.setLastModified(1_000_000) },
+        )
+        for (change in changes) {
+            val file = File(root, "file").apply { writeBytes(ByteArray(3_000_000)) }
+            var isFirst = true
+            val answer = runBlocking {
+                files.read(FileDownloadRequest(9, "file")).onEach {
+                    if (isFirst) change(file)
+                    isFirst = false
+                }.toList()
+            }
+            assertEquals(failure(FileDownloadFailure.Reason.CHANGED), answer.last())
+            assertTrue(PeerMessage.End(9) !in answer)
+        }
+    }
+
+    @Test fun aFileThatCannotBeReadSaysSo() {
+        val file = File(root, "locked").apply { writeText("x") }
+        assumeTrue(file.setReadable(false) && !file.canRead())
+        assertEquals(listOf(failure(FileDownloadFailure.Reason.UNREADABLE)), read("locked"))
     }
 }
