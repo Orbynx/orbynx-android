@@ -57,7 +57,9 @@ class OrbynxApplication : Application() {
         }
     }
     val announcer by lazy {
-        PhoneAnnouncer(devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer) { name, port ->
+        PhoneAnnouncer(
+            devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer, LocalNetwork.changes(this),
+        ) { name, port ->
             // Without the permission, returning makes it try again later.
             if (canUseLocalNetwork()) getSystemService(NsdManager::class.java).announce(name, port)
         }

@@ -1,12 +1,51 @@
 package com.orbynx.orbynx_android.shared
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.InetAddresses
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import javax.net.SocketFactory
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 
 object LocalNetwork {
+    /**
+     * The system's `ConnectivityManager.ACTION_TETHER_STATE_CHANGED`, which is
+     * not in the SDK. The public callback for it needs Android 16.
+     */
+    private const val HOTSPOT_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+
+    /**
+     * Emits at once, and whenever this phone joins a Wi-Fi or its own hotspot
+     * starts or stops. It may emit more often than that.
+     */
+    fun changes(context: Context): Flow<Unit> = callbackFlow {
+        trySend(Unit)
+        val hotspot = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { trySend(Unit) }
+        }
+        val wifi = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { trySend(Unit) }
+        }
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        // Exported, because the sender is not the system's own user. Only the system may send this action.
+        context.registerReceiver(hotspot, IntentFilter(HOTSPOT_CHANGED), Context.RECEIVER_EXPORTED)
+        connectivity.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi,
+        )
+        awaitClose {
+            context.unregisterReceiver(hotspot)
+            connectivity.unregisterNetworkCallback(wifi)
+        }
+    }.conflate()
+
     /**
      * True for an IPv4 address of a private or link-local network, the only
      * kind the Mac puts in its QR code. The code is untrusted: it must not be

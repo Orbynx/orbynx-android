@@ -13,12 +13,14 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -44,7 +46,11 @@ class PhoneAnnouncerTest {
     private var answer: suspend (TCPConnection) -> Unit = {}
     private val stopAnnouncing = Channel<Unit>()
 
-    private val announcer = PhoneAnnouncer(macs, { fingerprint }, { answer(it) }, retryMillis = 10) { name, port ->
+    private val networkChanges = MutableSharedFlow<Unit>()
+
+    private val announcer = PhoneAnnouncer(
+        macs, { fingerprint }, { answer(it) }, networkChanges.onStart { emit(Unit) }, retryMillis = 10, settleMillis = 50,
+    ) { name, port ->
         names += name
         if (failures-- > 0) return@PhoneAnnouncer
         this.port.value = port
@@ -73,7 +79,7 @@ class PhoneAnnouncerTest {
     @Test
     fun announcesOnlyWhileAMacIsLinked() = test {
         val job = launch { announcer.run() }
-        repeat(20) { yield() }
+        delay(100)
         assertTrue(names.isEmpty())
 
         macs.value = listOf(mac("a"))
@@ -126,6 +132,55 @@ class PhoneAnnouncerTest {
         job.cancelAndJoin()
     }
 
+    /** Such as a restarted hotspot, where the system may have lost the name. */
+    @Test
+    fun aNetworkChangeAnnouncesAnewAndKeepsTheSessions() = test {
+        answer = { visitor ->
+            visitor.open()
+            visitor.send(visitor.receive(5_000))
+        }
+        macs.value = listOf(mac("a"))
+        val job = launch { announcer.run() }
+        val first = port.first { it != null }!!
+        connect(first).use { visitor ->
+            networkChanges.emit(Unit)
+            port.first { it == null }
+            assertEquals("the port stays", first, port.first { it != null })
+            assertEquals(2, names.size)
+
+            val hello = MessageFrame.encode("hello".toByteArray())
+            visitor.getOutputStream().write(hello)
+            assertArrayEquals("the session goes on", hello, visitor.getInputStream().readAllBytes())
+        }
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun aGroupOfNetworkChangesAnnouncesOnce() = test {
+        macs.value = listOf(mac("a"))
+        val job = launch { announcer.run() }
+        port.first { it != null }
+        repeat(5) { networkChanges.emit(Unit) }
+        port.first { it == null }
+        port.first { it != null }
+        delay(150)
+        assertEquals(2, names.size)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun aFailureAfterANetworkChangeIsTriedAgain() = test {
+        macs.value = listOf(mac("a"))
+        val job = launch { announcer.run() }
+        port.first { it != null }
+        failures = 1
+        networkChanges.emit(Unit)
+        port.first { it == null }
+        port.first { it != null }
+        assertEquals(3, names.size)
+        job.cancelAndJoin()
+    }
+
     @Test
     fun stoppingClosesThePort() = test {
         macs.value = listOf(mac("a"))
@@ -148,7 +203,7 @@ class PhoneAnnouncerTest {
     @Test
     fun anUnreadableIdentityIsReported() {
         macs.value = listOf(mac("a"))
-        val broken = PhoneAnnouncer(macs, { throw SecurityError.Unreadable() }, {}) { _, _ -> error("must not announce") }
+        val broken = PhoneAnnouncer(macs, { throw SecurityError.Unreadable() }, {}, flowOf(Unit)) { _, _ -> error("must not announce") }
         assertThrows(SecurityError.Unreadable::class.java) { test { broken.run() } }
     }
 }

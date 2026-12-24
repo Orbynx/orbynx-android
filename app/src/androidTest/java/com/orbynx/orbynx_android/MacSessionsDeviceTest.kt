@@ -19,6 +19,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -40,7 +41,9 @@ class MacSessionsDeviceTest {
     private val mac = DeviceDescription("mac-1", "Studio", "Mac15,3", "macOS 27.2", "computer")
     private val sessions = MacSessions(devices, { phoneDetails }) { SecureChannel.respond(it, phone) }
     private val port = MutableStateFlow<Int?>(null)
-    private val announcer = PhoneAnnouncer(devices.devices, { phone.fingerprint }, sessions::answer) { _, port ->
+    private val announcer = PhoneAnnouncer(
+        devices.devices, { phone.fingerprint }, sessions::answer, flowOf(Unit), settleMillis = 0,
+    ) { _, port ->
         this.port.value = port
         try {
             awaitCancellation()

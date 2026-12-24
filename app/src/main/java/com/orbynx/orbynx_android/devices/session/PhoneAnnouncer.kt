@@ -8,13 +8,16 @@ import java.io.IOException
 import java.net.ServerSocket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -36,7 +39,15 @@ class PhoneAnnouncer(
      * Cancelled when the announcement ends.
      */
     private val answer: suspend (TCPConnection) -> Unit,
+    /**
+     * Emits at once, and whenever this phone may be on another network. Then
+     * the name is announced anew: the system can lose it, for example when the
+     * hotspot restarts, and does not say so.
+     */
+    private val networkChanges: Flow<Unit>,
     private val retryMillis: Long = 10_000,
+    /** Changes come in groups, and a new network needs a moment. */
+    private val settleMillis: Long = 1_000,
     /** Keeps the name on the network until cancelled. Returns if that failed. */
     private val announce: suspend (name: String, port: Int) -> Unit,
 ) {
@@ -57,12 +68,17 @@ class PhoneAnnouncer(
         }
     }
 
+    /** Ends if the announcement failed. A network change keeps the port, and so the open sessions. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun announceOnce(name: String) = withContext(Dispatchers.IO) {
         val door = ServerSocket(0)
         coroutineScope {
             launch { acceptVisitors(door) }
             try {
-                announce(name, door.localPort)
+                networkChanges.mapLatest {
+                    delay(settleMillis)
+                    announce(name, door.localPort)
+                }.first()
             } finally {
                 // Inside the scope, which waits for `accept`. Only this ends it: it ignores cancellation.
                 door.close()
@@ -94,7 +110,41 @@ class PhoneAnnouncer(
 }
 
 /** The system's mDNS responder, for [PhoneAnnouncer]. */
-suspend fun NsdManager.announce(name: String, port: Int) = suspendCancellableCoroutine { continuation ->
+suspend fun NsdManager.announce(name: String, port: Int) = coroutineScope {
+    val retry = launch { retryAllNetworks() }
+    register(name, port)
+    retry.cancel()
+}
+
+/**
+ * Makes the system use every network of this phone. It prepares a hotspot for
+ * mDNS only once, when it starts. If that fails, registering a name does not
+ * try again (seen in the source of Android 15), but starting a search does,
+ * also for names that are registered already. What it finds does not matter:
+ * only phones have this type, and this phone never looks for Macs.
+ */
+private suspend fun NsdManager.retryAllNetworks() {
+    val listener = object : NsdManager.DiscoveryListener {
+        override fun onDiscoveryStarted(type: String) = Unit
+        override fun onDiscoveryStopped(type: String) = Unit
+        override fun onStartDiscoveryFailed(type: String, errorCode: Int) = Unit
+        override fun onStopDiscoveryFailed(type: String, errorCode: Int) = Unit
+        override fun onServiceFound(info: NsdServiceInfo) = Unit
+        override fun onServiceLost(info: NsdServiceInfo) = Unit
+    }
+    discoverServices(PhoneAnnouncer.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+    try {
+        delay(1_000)
+    } finally {
+        try {
+            stopServiceDiscovery(listener)
+        } catch (_: IllegalArgumentException) {
+            // It failed to start, so there is nothing to stop.
+        }
+    }
+}
+
+private suspend fun NsdManager.register(name: String, port: Int) = suspendCancellableCoroutine { continuation ->
     val listener = object : NsdManager.RegistrationListener {
         override fun onServiceRegistered(info: NsdServiceInfo) = Unit
         override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) = continuation.resume(Unit)
