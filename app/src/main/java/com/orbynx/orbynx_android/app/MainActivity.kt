@@ -52,6 +52,7 @@ import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.devices.MacScreen
+import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
 import com.orbynx.orbynx_android.shared.ThemePalette
@@ -118,8 +119,22 @@ private fun Context.openUsageAccessSettings() =
 private fun Context.openFileAccessSettings() =
     openSettings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
 
-private fun Context.openSettings(pageOfThisApp: String, listOfApps: String) = try {
-    startActivity(Intent(pageOfThisApp, "package:$packageName".toUri()))
+/** The same for "Notification access". */
+private fun Context.openNotificationAccessSettings() = openSettings(
+    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, PhoneNotificationListener.component(this).flattenToString()),
+    Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+)
+
+/** Orbynx's app info. Its battery page has no public address of its own. */
+private fun Context.openBatterySettings() =
+    openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+private fun Context.openSettings(pageOfThisApp: String, listOfApps: String) =
+    openSettings(Intent(pageOfThisApp, "package:$packageName".toUri()), listOfApps)
+
+private fun Context.openSettings(pageOfThisApp: Intent, listOfApps: String) = try {
+    startActivity(pageOfThisApp)
 } catch (_: ActivityNotFoundException) {
     startActivity(Intent(listOfApps))
 }
@@ -188,6 +203,8 @@ private fun OrbynxApp(model: MainViewModel) {
                             if (mac != null) {
                                 val sharesScreenTime by model.sharesScreenTime.collectAsStateWithLifecycle()
                                 val sharesFiles by model.sharesFiles.collectAsStateWithLifecycle()
+                                val sharesNotifications by model.sharesNotifications.collectAsStateWithLifecycle()
+                                val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
                                 // They may have changed in the system settings.
                                 LifecycleResumeEffect(Unit) {
                                     model.checkAccess()
@@ -195,9 +212,11 @@ private fun OrbynxApp(model: MainViewModel) {
                                 }
                                 val context = LocalContext.current
                                 MacScreen(
-                                    mac, mac.id in connected, sharesScreenTime, sharesFiles,
+                                    mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
+                                    onAllowNotifications = { context.openNotificationAccessSettings() },
+                                    onOpenBattery = { context.openBatterySettings() },
                                     onClose = model::openDevices,
                                 )
                             } else if (devices != null) {

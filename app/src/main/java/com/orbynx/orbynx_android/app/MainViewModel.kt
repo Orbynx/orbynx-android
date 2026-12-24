@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
+import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.PairingState
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.ThemePalette
@@ -59,6 +60,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sharesFiles = MutableStateFlow(false)
     /** Whether this phone's user allowed Orbynx to read the files. */
     val sharesFiles: StateFlow<Boolean> = _sharesFiles.asStateFlow()
+
+    private val _sharesNotifications = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to read the notifications. */
+    val sharesNotifications: StateFlow<Boolean> = _sharesNotifications.asStateFlow()
+
+    private val _runsWithScreenOff = MutableStateFlow(false)
+    /** Whether this phone's user exempted Orbynx from the battery optimization. */
+    val runsWithScreenOff: StateFlow<Boolean> = _runsWithScreenOff.asStateFlow()
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 
@@ -81,6 +90,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun checkAccess() {
         _sharesScreenTime.value = app.screenTime.isAllowed()
         _sharesFiles.value = app.files.isAllowed()
+        _sharesNotifications.value = PhoneNotificationListener.isAllowed(app)
+        _runsWithScreenOff.value = app.runsWithScreenOff()
     }
 
     fun selectTheme(palette: ThemePalette) = app.themes.select(palette)

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
@@ -86,6 +87,13 @@ class OrbynxApplication : Application() {
             SecureChannel.initiate(connection, phone, session.publicKey)
         }
     }
+
+    /**
+     * Whether the user exempted Orbynx from the battery optimization. Without
+     * it, some phones freeze Orbynx soon after the screen turned off, also
+     * with its foreground services.
+     */
+    fun runsWithScreenOff(): Boolean = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     /** Android 17 asks the user, when the scanner opens. Older versions always allow it. */
     private fun canUseLocalNetwork() = Build.VERSION.SDK_INT < 37 ||

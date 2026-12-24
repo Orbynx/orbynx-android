@@ -38,8 +38,14 @@ fun MacScreen(
     sharesScreenTime: Boolean,
     /** The same for the files. */
     sharesFiles: Boolean,
+    /** The same for the notifications. */
+    sharesNotifications: Boolean,
+    /** Whether the user exempted Orbynx from the battery optimization. */
+    runsWithScreenOff: Boolean,
     onAllowScreenTime: () -> Unit,
     onAllowFiles: () -> Unit,
+    onAllowNotifications: () -> Unit,
+    onOpenBattery: () -> Unit,
     onClose: () -> Unit,
 ) {
     val linked = DateUtils.formatDateTime(
@@ -89,6 +95,26 @@ fun MacScreen(
                 "To browse this phone's files on your Macs, turn on All files access for Orbynx in the system settings.",
                 "Allow Files", onAllowFiles,
             )
+            SharedWithAccess(
+                "Notifications", sharesNotifications, "Their text and buttons, to reply and clear them",
+                "To see and answer this phone's notifications on your Macs, turn on Notification access for Orbynx. " +
+                    "If the switch is blocked, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
+                "Allow Notifications", onAllowNotifications,
+            )
+        }
+        InfoCard("With the screen off") {
+            InfoRow("Connection", if (runsWithScreenOff) "Stays on" else "May stop")
+            if (runsWithScreenOff) {
+                SecondaryButton("Change in Settings", onOpenBattery, Modifier.fillMaxWidth())
+            } else {
+                Text(
+                    "Some phones pause Orbynx soon after the screen turns off. Then your Macs lose the connection and get no notifications. " +
+                        "To keep it on, open Battery in Orbynx's app info and choose Unrestricted.",
+                    style = Theme.caption,
+                    color = Theme.tertiaryInk,
+                )
+                PrimaryButton("Keep Connected", onOpenBattery, Modifier.fillMaxWidth())
+            }
         }
         InfoCard("Identity") {
             InfoRow("Device ID", mac.id, Theme.mono)
