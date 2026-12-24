@@ -1,14 +1,17 @@
 package com.orbynx.orbynx_android.background
 
 import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.security.SecurityError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -45,6 +48,24 @@ class ReportService(
 /** Lists this phone's folders for the connected Macs that ask for them. */
 class FileService(private val sessions: MacSessions, private val files: PhoneFiles) : BackgroundService {
     override suspend fun run() = sessions.answerFiles { withContext(Dispatchers.IO) { files.list(it) } }
+}
+
+/**
+ * Sends this phone's notifications to the connected Macs that subscribed to
+ * them, and does what their users want with them: clear, reply and more.
+ */
+class NotificationService(
+    private val sessions: MacSessions,
+    private val notifications: PhoneNotifications,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { notifications.keepListening() }
+        launch { sessions.publish(mapOf(Topic.NOTIFICATIONS to notifications.updates().flowOn(Dispatchers.Default))) }
+        sessions.answerNotifications(
+            perform = { withContext(Dispatchers.Default) { notifications.perform(it) } },
+            image = { withContext(Dispatchers.Default) { notifications.image(it) } },
+        )
+    }
 }
 
 /** Sends this phone's files to the connected Macs that download them. */

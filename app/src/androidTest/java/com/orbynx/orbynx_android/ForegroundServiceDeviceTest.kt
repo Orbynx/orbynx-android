@@ -18,11 +18,15 @@ import com.orbynx.orbynx_android.communication.FileDownloadFailure
 import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListRequest
+import com.orbynx.orbynx_android.communication.ImageRequest
+import com.orbynx.orbynx_android.communication.NotificationCommand
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.PhoneNotification
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.TCPConnection
 import java.io.ByteArrayOutputStream
@@ -114,6 +118,28 @@ class ForegroundServiceDeviceTest {
         }
     }
 
+    /** With the app closed: reads a real notification of another app, replies to it and clears it. */
+    private suspend fun useNotifications(channel: SecureChannel) {
+        FakeChat.prepare()
+        FakeChat.send(FakeChatApp.CANCEL)
+        FakeChat.allowListener(app, true)
+        channel.send(PeerMessage.Subscribe(listOf(Topic.NOTIFICATIONS)))
+        while ((channel.receive(20_000) as? PeerMessage.NotificationsSynced)?.sync?.access != true) Unit
+        FakeChat.send(FakeChatApp.POST, "Are you there?")
+        suspend fun next(messages: Int): PhoneNotification {
+            while (true) FakeChat.notificationIn(channel.receive(10_000))?.takeIf { it.messages.size == messages }?.let { return it }
+        }
+        val chat = next(messages = 1)
+        val reply = chat.actions.single { it.kind == PhoneNotification.Action.Kind.REPLY }
+        channel.send(PeerMessage.Command(NotificationCommand.Press(1, chat.id, chat.revision, reply.id, "Yes")))
+        assertEquals("Yes", next(messages = 2).messages.last().text)
+        channel.send(PeerMessage.LoadImage(ImageRequest(chat.app.icon!!)))
+        while (true) if ((channel.receive(5_000) as? PeerMessage.Image ?: continue).image.png != null) break
+        channel.send(PeerMessage.Command(NotificationCommand.Clear(2, listOf(chat.id))))
+        while (true) if (chat.id in ((channel.receive(5_000) as? PeerMessage.NotificationsRemoved)?.ids ?: continue)) break
+        channel.send(PeerMessage.Subscribe(emptyList()))
+    }
+
     private fun holdsWakeLock() = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("dumpsys power"))
         .use { it.readBytes().decodeToString() }.lineSequence().any { "PARTIAL_WAKE_LOCK" in it && "orbynx:transfer" in it && "ACQ=" in it }
 
@@ -124,11 +150,12 @@ class ForegroundServiceDeviceTest {
             instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
         val macKey = DeviceIdentity.generate()
+        val couldReadNotifications = PhoneNotificationListener.isAllowed(app)
         try {
             withTimeout(60_000) {
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 4 }
+                waitUntil { foregroundServices().size == 5 }
 
                 val phone = app.identity.loadOrCreate()
                 val port = findPort(PhoneAnnouncer.serviceName(phone.fingerprint))
@@ -147,6 +174,7 @@ class ForegroundServiceDeviceTest {
                     else -> throw AssertionError("$answer")
                 }
                 download(channel)
+                useNotifications(channel)
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
@@ -156,9 +184,10 @@ class ForegroundServiceDeviceTest {
                 // Linking again starts them again.
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 4 && notificationTitles() == listOf("Not connected") }
+                waitUntil { foregroundServices().size == 5 && notificationTitles() == listOf("Not connected") }
             }
         } finally {
+            FakeChat.allowListener(app, couldReadNotifications)
             app.devices.revoke(mac.id)
         }
     }
