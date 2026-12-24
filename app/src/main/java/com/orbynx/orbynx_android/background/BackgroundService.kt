@@ -5,6 +5,9 @@ import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.security.SecurityError
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -36,4 +39,18 @@ class ReportService(private val sessions: MacSessions) : BackgroundService {
 /** Lists this phone's folders for the connected Macs that ask for them. */
 class FileService(private val sessions: MacSessions, private val files: PhoneFiles) : BackgroundService {
     override suspend fun run() = sessions.answerFiles { withContext(Dispatchers.IO) { files.list(it) } }
+}
+
+/** Sends this phone's files to the connected Macs that download them. */
+class TransferService(
+    private val sessions: MacSessions,
+    private val files: PhoneFiles,
+    /** Keeps the phone from sleeping until cancelled. */
+    private val stayAwake: suspend () -> Unit,
+) : BackgroundService {
+    override suspend fun run() = coroutineScope {
+        // Only during a transfer: a phone that never sleeps is soon empty.
+        launch { sessions.isSending.collectLatest { if (it) stayAwake() } }
+        sessions.sendFiles(files::read)
+    }
 }

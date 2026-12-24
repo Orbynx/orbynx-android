@@ -32,6 +32,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Held only while a file is sent. Otherwise the phone would fall asleep in the middle of it. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- To name the apps in the screen time, and to leave out the home screen. -->
     <queries>
@@ -76,6 +78,10 @@
             android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".background.FileForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".background.TransferForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
     </application>

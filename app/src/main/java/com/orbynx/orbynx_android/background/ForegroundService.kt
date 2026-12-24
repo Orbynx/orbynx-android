@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.background
 
+import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -10,10 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -72,8 +75,8 @@ abstract class ForegroundService : Service() {
     }
 
     private suspend fun followStatus() =
-        combine(app.devices.devices, app.sessions.connected) { macs, connected ->
-            connectionStatus(macs.filter { it.id in connected }.map { it.name })
+        combine(app.devices.devices, app.sessions.connected, app.sessions.isSending) { macs, connected, isSending ->
+            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending)
         }.distinctUntilChanged().collect {
             status = it
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
@@ -109,13 +112,18 @@ abstract class ForegroundService : Service() {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
 
+        private val SERVICES = listOf(
+            PresenceForegroundService::class, ReportForegroundService::class, FileForegroundService::class,
+            TransferForegroundService::class,
+        )
+
         /**
          * Starts all of them. Those that run already go on. Call it while the
          * app is on screen: the system refuses it otherwise.
          */
         fun startAll(context: Context) {
             try {
-                for (service in listOf(PresenceForegroundService::class, ReportForegroundService::class, FileForegroundService::class)) {
+                for (service in SERVICES) {
                     context.startForegroundService(Intent(context, service.java))
                 }
             } catch (_: ForegroundServiceStartNotAllowedException) {
@@ -137,11 +145,31 @@ class FileForegroundService : ForegroundService() {
     override fun createService() = FileService(app.sessions, app.files)
 }
 
+class TransferForegroundService : ForegroundService() {
+    override fun createService() = TransferService(app.sessions, app.files, ::stayAwake)
+
+    /** The screen can turn off, but the processor goes on. */
+    @SuppressLint("WakelockTimeout") // A large file takes as long as it takes. A Mac that is gone ends the transfer.
+    private suspend fun stayAwake() {
+        val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orbynx:transfer")
+        lock.acquire()
+        try {
+            awaitCancellation()
+        } finally {
+            lock.release()
+        }
+    }
+}
+
 /** What the notification says. */
 internal data class ConnectionStatus(val title: String, val text: String)
 
-internal fun connectionStatus(connectedMacs: List<String>) = when (connectedMacs.size) {
+internal fun connectionStatus(connectedMacs: List<String>, isSending: Boolean = false) = when (connectedMacs.size) {
     0 -> ConnectionStatus("Not connected", "This phone connects when Orbynx is open on your Mac.")
-    1 -> ConnectionStatus("Connected to ${connectedMacs.single()}", "Directly over your local network.")
-    else -> ConnectionStatus("Connected to ${connectedMacs.size} Macs", connectedMacs.joinToString(", "))
+    1 -> ConnectionStatus(
+        "Connected to ${connectedMacs.single()}", if (isSending) "Sending files…" else "Directly over your local network.",
+    )
+    else -> ConnectionStatus(
+        "Connected to ${connectedMacs.size} Macs", if (isSending) "Sending files…" else connectedMacs.joinToString(", "),
+    )
 }

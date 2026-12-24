@@ -7,11 +7,15 @@ import android.app.NotificationManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Environment
+import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.FileDownloadFailure
+import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.PageRequest
@@ -21,7 +25,10 @@ import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.TCPConnection
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executors
+import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -78,6 +85,38 @@ class ForegroundServiceDeviceTest {
         }
     }
 
+    /** With the app closed and a real file of 20 MB, if the test may write one. */
+    private suspend fun download(channel: SecureChannel) {
+        val file = File(Environment.getExternalStorageDirectory(), "OrbynxTransferTest.bin")
+        if (!app.files.isAllowed()) {
+            channel.send(PeerMessage.Download(FileDownloadRequest(1, file.name)))
+            assertEquals(PeerMessage.DownloadFailed(FileDownloadFailure(1, FileDownloadFailure.Reason.NO_ACCESS)), channel.receive(5_000))
+            return
+        }
+        val content = Random(1).nextBytes(20_000_000)
+        file.writeBytes(content)
+        try {
+            channel.send(PeerMessage.Download(FileDownloadRequest(1, file.name)))
+            assertEquals(content.size.toLong(), (channel.receive(5_000) as PeerMessage.Start).start.size)
+            val received = ByteArrayOutputStream(content.size)
+            var wasAwake = false
+            while (true) {
+                val message = channel.receive(5_000)
+                if (message == PeerMessage.End(1)) break
+                received.write((message as PeerMessage.Data).data.bytes)
+                if (!wasAwake) wasAwake = holdsWakeLock()
+            }
+            assertTrue(content.contentEquals(received.toByteArray()))
+            assertTrue("the phone must not fall asleep", wasAwake)
+            waitUntil { !holdsWakeLock() }
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun holdsWakeLock() = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("dumpsys power"))
+        .use { it.readBytes().decodeToString() }.lineSequence().any { "PARTIAL_WAKE_LOCK" in it && "orbynx:transfer" in it && "ACQ=" in it }
+
     @Test fun aMacStaysConnectedWithoutTheAppOnScreen() = runBlocking(Dispatchers.IO) {
         assumeTrue("a Mac is linked", app.devices.devices.first().isEmpty())
         instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
@@ -89,7 +128,7 @@ class ForegroundServiceDeviceTest {
             withTimeout(60_000) {
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 3 }
+                waitUntil { foregroundServices().size == 4 }
 
                 val phone = app.identity.loadOrCreate()
                 val port = findPort(PhoneAnnouncer.serviceName(phone.fingerprint))
@@ -107,6 +146,7 @@ class ForegroundServiceDeviceTest {
                     is PeerMessage.FilesFailed -> assertEquals(FileListFailure(7, FileListFailure.Reason.NO_ACCESS), answer.failure)
                     else -> throw AssertionError("$answer")
                 }
+                download(channel)
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
@@ -116,7 +156,7 @@ class ForegroundServiceDeviceTest {
                 // Linking again starts them again.
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 3 && notificationTitles() == listOf("Not connected") }
+                waitUntil { foregroundServices().size == 4 && notificationTitles() == listOf("Not connected") }
             }
         } finally {
             app.devices.revoke(mac.id)

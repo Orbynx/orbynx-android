@@ -8,5 +8,7 @@ class ConnectionStatusTest {
         assertEquals("Not connected", connectionStatus(emptyList()).title)
         assertEquals("Connected to Studio", connectionStatus(listOf("Studio")).title)
         assertEquals(ConnectionStatus("Connected to 2 Macs", "Studio, Air"), connectionStatus(listOf("Studio", "Air")))
+        assertEquals(ConnectionStatus("Connected to Studio", "Sending files…"), connectionStatus(listOf("Studio"), isSending = true))
+        assertEquals("Not connected", connectionStatus(emptyList(), isSending = true).title)
     }
 }
