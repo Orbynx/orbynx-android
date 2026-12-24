@@ -6,6 +6,7 @@ import com.orbynx.orbynx_android.communication.FileListFailure.Reason
 import java.util.UUID
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,9 +66,33 @@ class PeerMessageTest {
         assertTrue(largest.encode().size <= 65_535 - 16)
     }
 
+    /** The largest list and the largest picture still fit in one frame. */
+    @Test fun theLargestNotificationMessagesFitInAFrame() {
+        val ids = List(PhoneNotification.MAX_NOTIFICATIONS) { "a".repeat(PhoneNotification.ID_LENGTH) }
+        val png = java.util.Base64.getEncoder().encodeToString(ByteArray(NotificationImage.MAX_BYTES))
+        for (message in listOf(PeerMessage.NotificationsSynced(NotificationSync(true, ids)), PeerMessage.Image(NotificationImage(ids[0], png)))) {
+            assertTrue(message.encode().size <= 65_535 - 16)
+        }
+    }
+
+    @Test fun commandsOutsideTheContractAreInvalid() {
+        assertTrue(NotificationCommand.Clear(1, List(200) { CHAT_ID }).isValid)
+        assertTrue(NotificationCommand.Press(1, CHAT_ID, "", 0, "😀".repeat(4_000)).isValid)
+        assertTrue(NotificationCommand.Snooze(1, CHAT_ID, 1_440).isValid)
+        for (command in listOf(
+            NotificationCommand.Clear(1, emptyList()), NotificationCommand.Clear(1, List(201) { CHAT_ID }),
+            NotificationCommand.Clear(1, listOf(CHAT_ID.uppercase())), NotificationCommand.Clear(1, listOf("a")),
+            NotificationCommand.Press(1, "", "", 0), NotificationCommand.Press(1, CHAT_ID, "", 0, " \n"),
+            NotificationCommand.Press(1, CHAT_ID, "", 0, "a".repeat(4_001)),
+            NotificationCommand.Snooze(1, CHAT_ID, 0), NotificationCommand.Snooze(1, CHAT_ID, 1_441),
+        )) {
+            assertFalse("$command", command.isValid)
+        }
+    }
+
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x20 to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x29 to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -92,6 +117,26 @@ class PeerMessageTest {
             0x1D to "", 0x1D to "{}",
             0x1E to "", 0x1E to """{"id":1}""",
             0x1F to "", 0x1F to """{"id":null}""",
+            0x20 to "",
+            0x20 to """{"access":true}""",
+            0x21 to "",
+            0x21 to """{"id":"a"}""",
+            0x21 to """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":"Mail"},"text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}""",
+            0x21 to """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":null},"title":"Invoice","text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}""",
+            0x22 to "",
+            0x22 to """{}""",
+            0x23 to "",
+            0x23 to """{"request":1}""",
+            0x24 to "",
+            0x24 to """{"request":1,"id":"a","revision":"b"}""",
+            0x25 to "",
+            0x25 to """{"request":1,"id":"a","minutes":"x"}""",
+            0x26 to "",
+            0x26 to """{}""",
+            0x27 to "",
+            0x27 to """{}""",
+            0x28 to "",
+            0x28 to """{}""",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -114,6 +159,29 @@ class PeerMessageTest {
 
         private val FOLDER = FileEntry("Trips", FileEntry.Kind.FOLDER, 1_798_000_000, items = 12)
         private val PHOTO = FileEntry("IMG_2.jpg", FileEntry.Kind.FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
+
+        private const val CHAT_ID = "00112233445566778899aabbccddeeff"
+        private const val MAIL_ID = "ffeeddccbbaa99887766554433221100"
+        private val CHAT = PhoneNotification(
+            CHAT_ID, "0123456789abcdef", PhoneNotification.App("com.example.chat", "Chat", "1".repeat(32)), "Maya", "See you at 7?", "2".repeat(32),
+            listOf(
+                PhoneNotification.Message("Maya", "See you at 7? 👩‍💻", 1_798_100_000, mine = false),
+                PhoneNotification.Message(null, "Yes", 1_798_100_060, mine = true),
+            ),
+            1_798_100_060, alerts = true, clearable = true,
+            listOf(
+                PhoneNotification.Action(0, "Reply", PhoneNotification.Action.Kind.REPLY, listOf("Yes", "On my way")),
+                PhoneNotification.Action(2, "Mark as read", PhoneNotification.Action.Kind.BUTTON),
+            ),
+        )
+        private const val CHAT_JSON =
+            """{"id":"00112233445566778899aabbccddeeff","revision":"0123456789abcdef","app":{"id":"com.example.chat","name":"Chat","icon":"11111111111111111111111111111111"},"title":"Maya","text":"See you at 7?","avatar":"22222222222222222222222222222222","messages":[{"sender":"Maya","text":"See you at 7? 👩‍💻","time":1798100000,"mine":false},{"text":"Yes","time":1798100060,"mine":true}],"time":1798100060,"alerts":true,"clearable":true,"actions":[{"id":0,"title":"Reply","kind":"reply","choices":["Yes","On my way"]},{"id":2,"title":"Mark as read","kind":"button"}]}"""
+        private val MAIL = PhoneNotification(
+            MAIL_ID, "fedcba9876543210", PhoneNotification.App("com.example.mail", "Mail"), "Invoice", "", null, emptyList(),
+            1_798_100_001, alerts = false, clearable = false, emptyList(),
+        )
+        private const val MAIL_JSON =
+            """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":"Mail"},"title":"Invoice","text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}"""
 
         /** Every message, with its type byte and JSON body. */
         private val VECTORS = listOf(
@@ -159,6 +227,30 @@ class PeerMessageTest {
             Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.UNREADABLE)), 0x1E, """{"id":8,"reason":"unreadable"}"""),
             Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.CHANGED)), 0x1E, """{"id":8,"reason":"changed"}"""),
             Triple(PeerMessage.CancelDownload(7), 0x1F, """{"id":7}"""),
+            Triple(PeerMessage.NotificationsSynced(NotificationSync(true, listOf(CHAT_ID, MAIL_ID))), 0x20, """{"access":true,"ids":["$CHAT_ID","$MAIL_ID"]}"""),
+            Triple(PeerMessage.NotificationsSynced(NotificationSync(false, emptyList())), 0x20, """{"access":false,"ids":[]}"""),
+            Triple(PeerMessage.NotificationPosted(CHAT), 0x21, CHAT_JSON),
+            Triple(PeerMessage.NotificationPosted(MAIL), 0x21, MAIL_JSON),
+            Triple(PeerMessage.NotificationsRemoved(listOf(CHAT_ID)), 0x22, """{"ids":["$CHAT_ID"]}"""),
+            Triple(PeerMessage.Command(NotificationCommand.Clear(1, listOf(CHAT_ID))), 0x23, """{"request":1,"ids":["$CHAT_ID"]}"""),
+            Triple(
+                PeerMessage.Command(NotificationCommand.Press(2, CHAT_ID, "0123456789abcdef", 0, "On my way")), 0x24,
+                """{"request":2,"id":"$CHAT_ID","revision":"0123456789abcdef","action":0,"text":"On my way"}""",
+            ),
+            Triple(
+                PeerMessage.Command(NotificationCommand.Press(3, CHAT_ID, "0123456789abcdef", 2)), 0x24,
+                """{"request":3,"id":"$CHAT_ID","revision":"0123456789abcdef","action":2}""",
+            ),
+            Triple(PeerMessage.Command(NotificationCommand.Snooze(4, CHAT_ID, 60)), 0x25, """{"request":4,"id":"$CHAT_ID","minutes":60}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1)), 0x26, """{"request":1}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.NO_ACCESS)), 0x26, """{"request":1,"failure":"noAccess"}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.GONE)), 0x26, """{"request":1,"failure":"gone"}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.CHANGED)), 0x26, """{"request":1,"failure":"changed"}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.LOCKED)), 0x26, """{"request":1,"failure":"locked"}"""),
+            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.FAILED)), 0x26, """{"request":1,"failure":"failed"}"""),
+            Triple(PeerMessage.LoadImage(ImageRequest("1".repeat(32))), 0x27, """{"id":"${"1".repeat(32)}"}"""),
+            Triple(PeerMessage.Image(NotificationImage("1".repeat(32), "iVBORw0KGgo=")), 0x28, """{"id":"${"1".repeat(32)}","png":"iVBORw0KGgo="}"""),
+            Triple(PeerMessage.Image(NotificationImage("1".repeat(32))), 0x28, """{"id":"${"1".repeat(32)}"}"""),
         )
     }
 }

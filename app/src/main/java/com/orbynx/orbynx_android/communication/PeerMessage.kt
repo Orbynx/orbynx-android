@@ -137,6 +137,27 @@ sealed interface PeerMessage {
     /** Mac to phone: stop sending a file. Without an answer. Ignored if it is over already. */
     data class CancelDownload(val id: Int) : PeerMessage
 
+    /** Phone to Mac, if it subscribed to [Topic.NOTIFICATIONS]. The first message of that topic. */
+    data class NotificationsSynced(val sync: NotificationSync) : PeerMessage
+
+    /** Phone to Mac: a notification is new, or has changed. */
+    data class NotificationPosted(val notification: PhoneNotification) : PeerMessage
+
+    /** Phone to Mac. */
+    data class NotificationsRemoved(val ids: List<String>) : PeerMessage
+
+    /** Mac to phone. The phone answers each with a [NotificationAnswer]. */
+    data class Command(val command: NotificationCommand) : PeerMessage
+
+    /** Phone to Mac. */
+    data class NotificationAnswer(val result: NotificationResult) : PeerMessage
+
+    /** Mac to phone. The phone answers each with an [Image]. */
+    data class LoadImage(val request: ImageRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Image(val image: NotificationImage) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -160,6 +181,17 @@ sealed interface PeerMessage {
         is End -> bytes(0x1D, json.encodeToString(FileIdBody(id)))
         is DownloadFailed -> bytes(0x1E, json.encodeToString(failure))
         is CancelDownload -> bytes(0x1F, json.encodeToString(FileIdBody(id)))
+        is NotificationsSynced -> bytes(0x20, json.encodeToString(sync))
+        is NotificationPosted -> bytes(0x21, json.encodeToString(notification))
+        is NotificationsRemoved -> bytes(0x22, json.encodeToString(NotificationIdsBody(ids)))
+        is Command -> when (command) {
+            is NotificationCommand.Clear -> bytes(0x23, json.encodeToString(command))
+            is NotificationCommand.Press -> bytes(0x24, json.encodeToString(command))
+            is NotificationCommand.Snooze -> bytes(0x25, json.encodeToString(command))
+        }
+        is NotificationAnswer -> bytes(0x26, json.encodeToString(result))
+        is LoadImage -> bytes(0x27, json.encodeToString(request))
+        is Image -> bytes(0x28, json.encodeToString(image))
     }
 
     companion object {
@@ -201,6 +233,15 @@ sealed interface PeerMessage {
                 0x1D -> End(json.decodeFromString<FileIdBody>(body(data)).id)
                 0x1E -> DownloadFailed(json.decodeFromString(body(data)))
                 0x1F -> CancelDownload(json.decodeFromString<FileIdBody>(body(data)).id)
+                0x20 -> NotificationsSynced(json.decodeFromString(body(data)))
+                0x21 -> NotificationPosted(json.decodeFromString(body(data)))
+                0x22 -> NotificationsRemoved(json.decodeFromString<NotificationIdsBody>(body(data)).ids)
+                0x23 -> Command(json.decodeFromString<NotificationCommand.Clear>(body(data)))
+                0x24 -> Command(json.decodeFromString<NotificationCommand.Press>(body(data)))
+                0x25 -> Command(json.decodeFromString<NotificationCommand.Snooze>(body(data)))
+                0x26 -> NotificationAnswer(json.decodeFromString(body(data)))
+                0x27 -> LoadImage(json.decodeFromString(body(data)))
+                0x28 -> Image(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -222,6 +263,9 @@ private data class SubscribeBody(val topics: List<String>)
 
 @Serializable
 private data class FileIdBody(val id: Int)
+
+@Serializable
+private data class NotificationIdsBody(val ids: List<String>)
 
 /** New fields can be added without breaking older versions. */
 private val json = Json { ignoreUnknownKeys = true }

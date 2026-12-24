@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 object Topic {
     const val BATTERY = "battery"
     const val SCREEN_TIME = "screenTime"
+    const val NOTIFICATIONS = "notifications"
 }
 
 /** How full this phone's battery is, and what it is doing. */
