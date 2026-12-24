@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.devices.session
 
 import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.PeerMessage
@@ -15,14 +16,21 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -52,6 +60,9 @@ class MacSessions(
 
         /** Folders the Mac asked for and has not got yet. The newest matter most: its user has moved on from the others. */
         val fileRequests = Channel<FileListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
+
+        /** Files the Mac asked for, in this order. The first is being sent. One that the Mac cancels disappears. */
+        val downloads = MutableStateFlow<List<FileDownloadRequest>>(emptyList())
     }
 
     /** By the Mac's id. */
@@ -60,14 +71,29 @@ class MacSessions(
     /** The ids of the Macs with an open session. */
     val connected: Flow<Set<String>> = sessions.map { it.keys }.distinctUntilChanged()
 
+    /** Whether a Mac waits for the rest of a file. It stays `true` for a moment, so that it doesn't flicker between files. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isSending: Flow<Boolean> = sessions
+        .flatMapLatest { open ->
+            if (open.isEmpty()) flowOf(false)
+            else combine(open.values.map { it.downloads }) { all -> all.any { it.isNotEmpty() } }
+        }
+        .distinctUntilChanged()
+        .transformLatest {
+            if (!it) delay(SENDING_LINGER_MILLIS)
+            emit(it)
+        }
+        .onStart { emit(false) }
+        .distinctUntilChanged()
+
     /** Visitors that have not proven a linked key yet. */
     private val strangers = Semaphore(MAX_STRANGERS)
 
     /**
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
-     * heartbeat. [publish] sends what the Mac subscribed to, and [answerFiles]
-     * the folders it asks for.
+     * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
+     * folders it asks for, and [sendFiles] the files it downloads.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -123,6 +149,14 @@ class MacSessions(
                 PeerMessage.Ping -> session.channel.send(PeerMessage.Pong)
                 is PeerMessage.Subscribe -> session.subscriptions.tryEmit(message.topics.toSet())
                 is PeerMessage.ListFiles -> session.fileRequests.trySend(message.request)
+                is PeerMessage.Download -> {
+                    val open = session.downloads.value
+                    if (open.size >= FileDownloadRequest.MAX_OPEN || open.any { it.id == message.request.id }) {
+                        throw SecureChannelError.UnexpectedMessage()
+                    }
+                    session.downloads.update { it + message.request }
+                }
+                is PeerMessage.CancelDownload -> session.downloads.update { all -> all.filter { it.id != message.id } }
                 // The Mac stays listed until this phone's user removes it.
                 PeerMessage.NotLinked -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -144,6 +178,21 @@ class MacSessions(
      */
     suspend fun answerFiles(list: suspend (FileListRequest) -> PeerMessage) = forEachSession { session ->
         for (request in session.fileRequests) session.channel.send(list(request))
+    }
+
+    /**
+     * Sends every connected Mac the files it asks for, one after the other,
+     * until cancelled. [read] is the whole answer to a request, and never
+     * fails. The heartbeat and other answers go in between its messages.
+     * Otherwise the same rules as [publish].
+     */
+    suspend fun sendFiles(read: (FileDownloadRequest) -> Flow<PeerMessage>) = forEachSession { session ->
+        while (true) {
+            val request = session.downloads.first { it.isNotEmpty() }.first()
+            // Stops between two messages, never during one: that would close the channel.
+            read(request).takeWhile { request in session.downloads.value }.collect { session.channel.send(it) }
+            session.downloads.update { it - request }
+        }
     }
 
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */
@@ -210,5 +259,6 @@ class MacSessions(
         const val GOODBYE_MILLIS = 1_000L
         const val MAX_STRANGERS = 4
         const val MAX_FILE_REQUESTS = 8
+        const val SENDING_LINGER_MILLIS = 1_000L
     }
 }

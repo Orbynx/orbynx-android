@@ -3,8 +3,11 @@ package com.orbynx.orbynx_android.devices.session
 import com.orbynx.orbynx_android.communication.BatteryStatus
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
+import com.orbynx.orbynx_android.communication.FileData
+import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileList
 import com.orbynx.orbynx_android.communication.FileListRequest
+import com.orbynx.orbynx_android.communication.FileStart
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
@@ -20,8 +23,11 @@ import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -165,7 +171,7 @@ class MacSessionsTest {
     // While it is open
 
     @Test fun otherMessagesEndTheSession() = test {
-        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept, files(1))) {
+        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept, files(1), start(1), data(1, 1), PeerMessage.End(1))) {
             val (channel, job) = connect()
             channel.says(message)
             job.join()
@@ -367,6 +373,118 @@ class MacSessionsTest {
         assertEquals(files(2), again.sent.value.last())
         service.cancel()
         againJob.cancel()
+    }
+
+    // Downloads
+
+    private fun download(id: Int) = PeerMessage.Download(FileDownloadRequest(id, "DCIM/$id.jpg"))
+    private fun start(id: Int) = PeerMessage.Start(FileStart(id, 3, 5))
+    private fun data(id: Int, part: Int) = PeerMessage.Data(FileData(id, byteArrayOf(part.toByte())))
+
+    /** A file in three parts, one each second. */
+    private fun slowFile(request: FileDownloadRequest): Flow<PeerMessage> = flow {
+        emit(start(request.id))
+        for (part in 1..3) {
+            delay(1_000)
+            emit(data(request.id, part))
+        }
+        emit(PeerMessage.End(request.id))
+    }
+
+    private fun answer(id: Int) = listOf(start(id), data(id, 1), data(id, 2), data(id, 3), PeerMessage.End(id))
+
+    @Test fun filesAreSentOneAfterTheOther() = test {
+        val (channel, job) = connect()
+        channel.says(download(1)) // Kept until the service runs.
+        channel.says(download(2))
+        runCurrent()
+        assertEquals(1, channel.sent.value.size)
+        val service = launch { sessions.sendFiles(::slowFile) }
+        advanceTimeBy(6_001)
+        assertEquals(answer(1) + answer(2), channel.sent.value.drop(1))
+        service.cancel()
+        runCurrent()
+        assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    @Test fun theHeartbeatGoesOnDuringADownload() = test {
+        val (channel, job) = connect()
+        val service = launch { sessions.sendFiles(::slowFile) }
+        channel.says(download(1))
+        advanceTimeBy(1_500)
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(listOf(start(1), data(1, 1), PeerMessage.Pong), channel.sent.value.drop(1))
+        service.cancel()
+        job.cancel()
+    }
+
+    @Test fun aCancelledDownloadStopsWithoutEndingTheSession() = test {
+        val (channel, job) = connect()
+        val service = launch { sessions.sendFiles(::slowFile) }
+        for (id in 1..3) channel.says(download(id))
+        advanceTimeBy(1_500)
+        channel.says(PeerMessage.CancelDownload(1)) // Being sent.
+        channel.says(PeerMessage.CancelDownload(2)) // Waiting.
+        channel.says(PeerMessage.CancelDownload(9)) // Unknown, or over already.
+        advanceTimeBy(10_000)
+        assertEquals(listOf(start(1), data(1, 1)) + answer(3), channel.sent.value.drop(1))
+        assertEquals(setOf("mac-1"), connected())
+        assertFalse(channel.closed)
+        service.cancel()
+        job.cancel()
+    }
+
+    @Test fun tooManyDownloadsOrTheSameTwiceEndTheSession() = test {
+        for (ids in listOf(1..17, listOf(1, 1))) {
+            val (channel, job) = connect()
+            ids.forEach { channel.says(download(it)) }
+            job.join()
+            assertTrue(connected().isEmpty())
+        }
+        val (channel, job) = connect()
+        for (id in 1..16) channel.says(download(id))
+        channel.says(PeerMessage.CancelDownload(3))
+        channel.says(download(17))
+        runCurrent()
+        assertEquals("a cancelled one makes room", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    @Test fun aMacThatLeavesEndsItsDownloads() = test {
+        val service = launch { sessions.sendFiles(::slowFile) }
+        val (channel, job) = connect()
+        channel.says(download(1))
+        advanceTimeBy(1_500)
+        assertTrue(sessions.isSending.first { it })
+        channel.hangsUp()
+        job.join()
+        sessions.isSending.first { !it }
+        val sent = channel.sent.value.size
+        advanceTimeBy(10_000)
+        assertEquals(sent, channel.sent.value.size)
+
+        val (again, againJob) = connect()
+        again.says(download(1))
+        advanceTimeBy(4_000)
+        assertEquals("the service still works", answer(1), again.sent.value.drop(1))
+        service.cancel()
+        againJob.cancel()
+    }
+
+    /** It keeps the phone awake, so it must end, but not between two files. */
+    @Test fun itTellsWhetherFilesAreBeingSent() = test {
+        val changes = ArrayList<Pair<Long, Boolean>>()
+        backgroundScope.launch { sessions.isSending.collect { changes += currentTime to it } }
+        backgroundScope.launch { sessions.sendFiles(::slowFile) }
+        val (channel, job) = connect()
+        channel.says(download(1))
+        advanceTimeBy(3_500) // Over since half a second.
+        channel.says(download(2))
+        advanceTimeBy(10_000)
+        assertEquals(listOf(0L to false, 0L to true, 7_500L to false), changes)
+        job.cancel()
     }
 
     // Strangers
