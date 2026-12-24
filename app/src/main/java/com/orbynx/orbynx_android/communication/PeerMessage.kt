@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.communication
 
+import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.text.BreakIterator
 import java.util.UUID
@@ -57,7 +58,7 @@ enum class RejectReason {
 
 /**
  * A message inside a [SecureChannel]: type (1 byte) || JSON body, empty for
- * most types. Shared contract with the Mac.
+ * many types. Only [Data] has bytes instead. Shared contract with the Mac.
  *
  * The `Pair` messages link two devices. The others belong to a session with a
  * linked device. Each is refused in the other place.
@@ -115,6 +116,27 @@ sealed interface PeerMessage {
     /** Phone to Mac. */
     data class FilesFailed(val failure: FileListFailure) : PeerMessage
 
+    /**
+     * Mac to phone: send a file. The phone answers with [Start], [Data] until
+     * the file is complete, and [End], or at any point with [DownloadFailed].
+     */
+    data class Download(val request: FileDownloadRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Start(val start: FileStart) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Data(val data: FileData) : PeerMessage
+
+    /** Phone to Mac: every byte was sent. */
+    data class End(val id: Int) : PeerMessage
+
+    /** Phone to Mac. */
+    data class DownloadFailed(val failure: FileDownloadFailure) : PeerMessage
+
+    /** Mac to phone: stop sending a file. Without an answer. Ignored if it is over already. */
+    data class CancelDownload(val id: Int) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -132,6 +154,12 @@ sealed interface PeerMessage {
         is ListFiles -> bytes(0x17, json.encodeToString(request))
         is Files -> bytes(0x18, json.encodeToString(list))
         is FilesFailed -> bytes(0x19, json.encodeToString(failure))
+        is Download -> bytes(0x1A, json.encodeToString(request))
+        is Start -> bytes(0x1B, json.encodeToString(start))
+        is Data -> ByteBuffer.allocate(1 + FileData.ID_LENGTH + data.bytes.size).put(0x1C).putInt(data.id).put(data.bytes).array()
+        is End -> bytes(0x1D, json.encodeToString(FileIdBody(id)))
+        is DownloadFailed -> bytes(0x1E, json.encodeToString(failure))
+        is CancelDownload -> bytes(0x1F, json.encodeToString(FileIdBody(id)))
     }
 
     companion object {
@@ -163,6 +191,16 @@ sealed interface PeerMessage {
                 0x17 -> ListFiles(json.decodeFromString(body(data)))
                 0x18 -> Files(json.decodeFromString(body(data)))
                 0x19 -> FilesFailed(json.decodeFromString(body(data)))
+                0x1A -> Download(json.decodeFromString(body(data)))
+                0x1B -> Start(json.decodeFromString(body(data)))
+                0x1C -> {
+                    val start = 1 + FileData.ID_LENGTH
+                    if (data.size <= start) throw SecureChannelError.UnexpectedMessage()
+                    Data(FileData(ByteBuffer.wrap(data).getInt(1), data.copyOfRange(start, data.size)))
+                }
+                0x1D -> End(json.decodeFromString<FileIdBody>(body(data)).id)
+                0x1E -> DownloadFailed(json.decodeFromString(body(data)))
+                0x1F -> CancelDownload(json.decodeFromString<FileIdBody>(body(data)).id)
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -181,6 +219,9 @@ private data class PairRejectBody(val reason: String)
 
 @Serializable
 private data class SubscribeBody(val topics: List<String>)
+
+@Serializable
+private data class FileIdBody(val id: Int)
 
 /** New fields can be added without breaking older versions. */
 private val json = Json { ignoreUnknownKeys = true }

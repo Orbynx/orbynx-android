@@ -54,9 +54,20 @@ class PeerMessageTest {
         assertTrue(message.encode().size <= 65_535 - 16)
     }
 
+    /** The only message without JSON. */
+    @Test fun theBytesOfAFileMatchTheContract() {
+        val message = PeerMessage.Data(FileData(0x01020305, "hello".toByteArray()))
+        val golden = "1c0102030568656c6c6f"
+        assertEquals(golden, message.encode().toHexString())
+        assertEquals(message, PeerMessage.decode(golden.hexToByteArray()))
+        val largest = PeerMessage.Data(FileData(Int.MAX_VALUE, ByteArray(FileData.CHUNK_LENGTH) { it.toByte() }))
+        assertEquals(largest, PeerMessage.decode(largest.encode()))
+        assertTrue(largest.encode().size <= 65_535 - 16)
+    }
+
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x1A to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x20 to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -75,6 +86,12 @@ class PeerMessageTest {
             0x18 to "", 0x18 to """{"id":1}""", 0x18 to """{"id":1,"page":{"items":[]}}""",
             0x18 to """{"id":1,"page":{"items":[{"name":"a","kind":"link","modified":1}],"total":1}}""",
             0x19 to "", 0x19 to """{"id":1}""",
+            0x1A to "", 0x1A to """{"id":1}""", 0x1A to """{"id":1,"path":"a","offset":"x"}""",
+            0x1B to "", 0x1B to """{"id":1,"size":5}""",
+            0x1C to "", 0x1C to "\u0000\u0000\u0000", 0x1C to "\u0000\u0000\u0000\u0001", // no bytes
+            0x1D to "", 0x1D to "{}",
+            0x1E to "", 0x1E to """{"id":1}""",
+            0x1F to "", 0x1F to """{"id":null}""",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -131,6 +148,17 @@ class PeerMessageTest {
             Triple(PeerMessage.FilesFailed(FileListFailure(4, Reason.NO_ACCESS)), 0x19, """{"id":4,"reason":"noAccess"}"""),
             Triple(PeerMessage.FilesFailed(FileListFailure(5, Reason.NOT_FOUND)), 0x19, """{"id":5,"reason":"notFound"}"""),
             Triple(PeerMessage.FilesFailed(FileListFailure(6, Reason.UNREADABLE)), 0x19, """{"id":6,"reason":"unreadable"}"""),
+            Triple(
+                PeerMessage.Download(FileDownloadRequest(7, "DCIM/IMG_2.jpg", 4_000_000_000)), 0x1A,
+                """{"id":7,"path":"DCIM/IMG_2.jpg","offset":4000000000}""",
+            ),
+            Triple(PeerMessage.Start(FileStart(7, 5_000_000_000, 1_798_000_001)), 0x1B, """{"id":7,"size":5000000000,"modified":1798000001}"""),
+            Triple(PeerMessage.End(7), 0x1D, """{"id":7}"""),
+            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.NO_ACCESS)), 0x1E, """{"id":8,"reason":"noAccess"}"""),
+            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.NOT_FOUND)), 0x1E, """{"id":8,"reason":"notFound"}"""),
+            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.UNREADABLE)), 0x1E, """{"id":8,"reason":"unreadable"}"""),
+            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.CHANGED)), 0x1E, """{"id":8,"reason":"changed"}"""),
+            Triple(PeerMessage.CancelDownload(7), 0x1F, """{"id":7}"""),
         )
     }
 }
