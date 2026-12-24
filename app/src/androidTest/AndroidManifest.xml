@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!-- It runs in the process of the test package, so its notifications are those of another app. -->
+        <receiver
+            android:name="com.orbynx.orbynx_android.FakeChatApp"
+            android:exported="true" />
+    </application>
+
+</manifest>

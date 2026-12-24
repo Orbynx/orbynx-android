@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.Environment
+import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.PeerMessage
@@ -20,6 +21,8 @@ import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
+import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.pairing.PairingService
 import com.orbynx.orbynx_android.pairing.PairingSessionValidator
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
@@ -47,7 +50,14 @@ class OrbynxApplication : Application() {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
         }
     }
-    /** What Macs can subscribe to, by topic. */
+    val notifications by lazy {
+        PhoneNotifications(
+            isAllowed = { PhoneNotificationListener.isAllowed(this) },
+            requestListener = { NotificationListenerService.requestRebind(PhoneNotificationListener.component(this)) },
+        )
+    }
+
+    /** What Macs can subscribe to, by topic, except for the notifications. */
     val reports by lazy {
         mapOf(
             Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),
