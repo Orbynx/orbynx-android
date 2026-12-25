@@ -15,12 +15,7 @@ data class FileListRequest(
 
 /** The answer to a [FileListRequest]: folders first, then files, both by name. */
 @Serializable
-data class FileList(val id: Int, val page: Page<FileEntry>) {
-    companion object {
-        /** All entries of a page together, encoded. It leaves room for the rest of the message in one frame. */
-        const val MAX_ENTRY_BYTES = 56_000
-    }
-}
+data class FileList(val id: Int, val page: Page<FileEntry>)
 
 /** The other answer to a [FileListRequest]. */
 @Serializable

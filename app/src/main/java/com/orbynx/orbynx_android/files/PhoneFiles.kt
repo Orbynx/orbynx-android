@@ -13,6 +13,7 @@ import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.encodedSize
+import com.orbynx.orbynx_android.communication.firstPage
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -133,17 +134,7 @@ class PhoneFiles(
         val children = names.mapNotNull { child(folder, it) }.sortedBy { it.position }
         // By position, not by number: files can come and go between two pages.
         val rest = if (after == null) children else children.filter { it.position > after }
-
-        val entries = ArrayList<FileEntry>()
-        var bytes = 0
-        for (child in rest.take(request.limit.coerceIn(1, PageRequest.MAX_LIMIT))) {
-            val entry = entry(child)
-            bytes += entry.encodedSize() + 1 // The comma.
-            if (entries.isNotEmpty() && bytes > FileList.MAX_ENTRY_BYTES) break
-            entries += entry
-        }
-        val next = if (entries.size < rest.size) rest[entries.size - 1].position.toString() else null
-        return Page(entries, next, total = children.size)
+        return firstPage(rest, request, children.size, FileEntry::encodedSize, { it.position.toString() }, ::entry)
     }
 
     private class Child(val file: File, val attributes: BasicFileAttributes) {
