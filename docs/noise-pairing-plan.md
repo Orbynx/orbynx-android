@@ -1,6 +1,6 @@
 # Plan: pairing with Noise
 
-For `orbynx-noise`, `orbynx-mac` and `orbynx-android`. Written 2026-12-22. All nine steps were done by 2026-12-23.
+For `orbynx-noise`, `orbynx-mac` and `orbynx-android`. Written 2026-12-22. All nine steps were done by 2026-12-23. The messages are Protocol Buffers since 2026-12-25, not JSON, and `orbynx-noise` is now part of `orbynx-shared`: see `AGENTS.md`.
 
 This plan replaces steps 1 to 4 of [noise-and-discovery-plan.md](noise-and-discovery-plan.md). Discovery, reconnecting and the device page (steps 5 to 7 there) come after it and stay as they are.
 

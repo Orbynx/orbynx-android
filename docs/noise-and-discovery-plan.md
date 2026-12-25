@@ -1,6 +1,6 @@
 # Plan: Noise pairing, trusted devices and mDNS discovery
 
-For `orbynx-mac`, `orbynx-android` and `orbynx-noise`. Written 2026-12-22. Nothing here is implemented in the apps yet.
+For `orbynx-mac`, `orbynx-android` and `orbynx-noise`. Written 2026-12-22. This is the first plan, kept for its reasons. `AGENTS.md` says what is built. The messages are Protocol Buffers since 2026-12-25, not JSON, and `orbynx-noise` is now part of `orbynx-shared`: see `AGENTS.md`.
 
 ## 1. What the user gets
 
