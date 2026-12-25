@@ -1,0 +1,243 @@
+package com.orbynx.orbynx_android.messages
+
+import com.orbynx.orbynx_android.communication.Contact
+import com.orbynx.orbynx_android.communication.ContactList
+import com.orbynx.orbynx_android.communication.ContactListRequest
+import com.orbynx.orbynx_android.communication.Conversation
+import com.orbynx.orbynx_android.communication.ConversationList
+import com.orbynx.orbynx_android.communication.ConversationListRequest
+import com.orbynx.orbynx_android.communication.FileListFailure
+import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.orbynx.orbynx_android.communication.PageRequest
+import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.Photo
+import com.orbynx.orbynx_android.communication.SendTextRequest
+import com.orbynx.orbynx_android.communication.SendTextResult
+import com.orbynx.orbynx_android.communication.Text
+import com.orbynx.orbynx_android.communication.TextList
+import com.orbynx.orbynx_android.communication.TextListRequest
+import com.orbynx.orbynx_android.communication.TextsChange
+import com.orbynx.orbynx_android.communication.encodedSize
+import com.orbynx.orbynx_android.communication.firstPage
+import com.orbynx.orbynx_android.shared.printable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.transform
+
+/** What is known about a stored text without its content, which would be slow to read for all of them. */
+data class StoredText(
+    val id: Long,
+    /** The conversation it is in. */
+    val thread: Long,
+    /** The other side, as the system stored it. */
+    val number: String,
+    /** Unix milliseconds. */
+    val time: Long,
+    val mine: Boolean,
+    val state: Text.State? = null,
+    val isUnread: Boolean = false,
+)
+
+/** The texts and contacts that the system keeps. Everything is blocking, and `null` means that it can't be read. */
+interface TextStore {
+    /** Whether this phone's user lets Orbynx read and send texts. */
+    fun isAllowed(): Boolean
+
+    /** In any order, without drafts. All of them, or those of one conversation. */
+    fun texts(thread: Long? = null): List<StoredText>?
+
+    /** The content of texts, by id. */
+    fun contents(ids: List<Long>): Map<Long, String>?
+
+    /** The ids of the texts whose content has [query] in it. */
+    fun search(query: String): Set<Long>?
+
+    /** Every number of every contact. */
+    fun contacts(): List<Contact>?
+
+    /** The conversation with a number. */
+    fun thread(number: String): Long?
+
+    /** Whenever something may have changed. It never fails. */
+    fun changes(): Flow<Unit>
+}
+
+/**
+ * This phone's SMS: lists and searches the conversations, and sends new ones.
+ * Pictures and group chats (MMS) and RCS chats are not part of it.
+ *
+ * Names, numbers and texts are private: never log them.
+ */
+class PhoneTexts(
+    private val store: TextStore,
+    /** Sends one text, and returns why it failed. */
+    private val send: suspend (number: String, text: String) -> SendTextResult.Failure?,
+) {
+    private val access = MutableStateFlow(false)
+
+    /** The system doesn't tell when the user allows it. Call it when that may have happened. */
+    fun checkAccess(): Boolean = store.isAllowed().also { access.value = it }
+
+    /** Now, and after every change, but not more often than a Mac can follow. Never fails. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun changes(): Flow<TextsChange> = flow {
+        checkAccess()
+        emitAll(
+            access.flatMapLatest { isAllowed ->
+                if (!isAllowed) return@flatMapLatest flowOf(TextsChange(access = false))
+                store.changes().onStart { emit(Unit) }.conflate().transform {
+                    emit(TextsChange(access = true))
+                    delay(PAUSE_MILLIS)
+                }
+            },
+        )
+    }
+
+    /** Blocking. Always has an answer to a request for a list of conversations, texts or contacts. */
+    fun answer(request: PeerMessage): PeerMessage = when (request) {
+        is PeerMessage.ListConversations -> conversations(request.request)
+        is PeerMessage.ListTexts -> texts(request.request)
+        is PeerMessage.ListContacts -> contacts(request.request)
+        else -> error("Not a request for a list")
+    }
+
+    /** Blocking. Always has an answer: [PeerMessage.Conversations] or [PeerMessage.FilesFailed]. */
+    fun conversations(request: ConversationListRequest): PeerMessage = answer(request.id) {
+        val query = request.query.cleaned()
+        val names = ContactNames(store.contacts().orEmpty()) // Without the contacts, there are only numbers.
+        val found = if (query == null) null else store.search(query) ?: return@answer null
+        val all = (store.texts() ?: return@answer null).groupBy { it.thread }.values.mapNotNull { texts ->
+            val recipients = recipients(texts, names)
+            val shown = when {
+                found == null -> texts
+                else -> texts.filter { it.id in found }.ifEmpty { texts.takeIf { recipients.any { it.matches(query.orEmpty()) } } }
+            }
+            shown?.maxByOrNull { it.position }?.let { Thread(it, recipients, texts.count(StoredText::isUnread)) }
+        }.sortedByDescending { it.position }
+        val rest = all.after(request.page) { it.position } ?: return@answer null
+        val contents = store.contents(rest.take(request.page).map { it.text.id }) ?: return@answer null
+        val page = firstPage(rest, request.page, all.size, Conversation::encodedSize, { it.position.toString() }) {
+            Conversation(
+                id = it.text.thread.toString(), recipients = it.recipients, text = it.text.withContent(contents), unread = it.unread,
+                canReply = it.recipients.size == 1 && PhoneNumbers.canBeSentTo(it.recipients.single().number),
+            )
+        }
+        PeerMessage.Conversations(ConversationList(request.id, page))
+    }
+
+    /** Blocking. Always has an answer: [PeerMessage.Texts] or [PeerMessage.FilesFailed]. A conversation that is gone is empty. */
+    fun texts(request: TextListRequest): PeerMessage = answer(request.id) {
+        val thread = request.conversation.toLongOrNull()
+        val all = if (thread == null) emptyList() else store.texts(thread)?.sortedByDescending { it.position } ?: return@answer null
+        val rest = all.after(request.page) { it.position } ?: return@answer null
+        val contents = store.contents(rest.take(request.page).map { it.id }) ?: return@answer null
+        val page = firstPage(rest, request.page, all.size, Text::encodedSize, { it.position.toString() }) { it.withContent(contents) }
+        PeerMessage.Texts(TextList(request.id, page))
+    }
+
+    /** Blocking. Always has an answer: [PeerMessage.Contacts] or [PeerMessage.FilesFailed]. */
+    fun contacts(request: ContactListRequest): PeerMessage {
+        val query = request.query.cleaned()
+        val stored = store.contacts() ?: return PeerMessage.FilesFailed(FileListFailure(request.id, Reason.NO_ACCESS))
+        val all = stored.mapNotNull(::cleaned)
+            .filter { query == null || it.name.contains(query, ignoreCase = true) || PhoneNumbers.matches(it.number, query) }
+            // Chat apps add every contact a second time.
+            .distinctBy { it.name to PhoneNumbers.key(it.number) }
+            .sortedWith(BY_NAME)
+        val rest = request.page.cursor?.let { cursor ->
+            val last = Contact(cursor.substringBefore('\n'), cursor.substringAfter('\n'))
+            all.filter { BY_NAME.compare(it, last) > 0 }
+        } ?: all
+        val page = firstPage(rest, request.page, all.size, Contact::encodedSize, { "${it.name}\n${it.number}" }) { it }
+        return PeerMessage.Contacts(ContactList(request.id, page))
+    }
+
+    /** Sends a valid request. It always has an answer, after the mobile network has said something. */
+    suspend fun send(request: SendTextRequest): SendTextResult {
+        if (!store.isAllowed()) return SendTextResult(request.request, failure = SendTextResult.Failure.NO_ACCESS)
+        val failure = send(request.to, request.text)
+        return SendTextResult(request.request, if (failure == null) store.thread(request.to)?.toString() else null, failure)
+    }
+
+    /** `null` from [make] means that it can't be read. */
+    private inline fun answer(id: Int, make: () -> PeerMessage?): PeerMessage {
+        if (!store.isAllowed()) return PeerMessage.FilesFailed(FileListFailure(id, Reason.NO_ACCESS))
+        return make() ?: PeerMessage.FilesFailed(FileListFailure(id, Reason.UNREADABLE))
+    }
+
+    private class Thread(
+        /** The one to show. */
+        val text: StoredText,
+        val recipients: List<Conversation.Recipient>,
+        val unread: Int,
+    ) {
+        val position = Position(text.time, text.thread)
+    }
+
+    /** One text to several numbers is stored once for each of them. */
+    private fun recipients(texts: List<StoredText>, names: ContactNames): List<Conversation.Recipient> =
+        texts.sortedByDescending { it.position }.distinctBy { PhoneNumbers.key(it.number) }.take(Conversation.MAX_RECIPIENTS).map {
+            Conversation.Recipient(
+                number = printable(it.number, Conversation.MAX_NAME).ifEmpty { "Unknown" },
+                name = names.name(it.number)?.let { name -> printable(name, Conversation.MAX_NAME) }?.ifEmpty { null },
+            )
+        }
+
+    private fun Conversation.Recipient.matches(query: String) =
+        name?.contains(query, ignoreCase = true) == true || PhoneNumbers.matches(number, query)
+
+    private fun StoredText.withContent(contents: Map<Long, String>) = Text(
+        id = id.toString(), text = printable(contents[id], Text.MAX_LENGTH),
+        time = (time / 1_000).coerceIn(0, Photo.MAX_TIME), mine = mine, state = state,
+    )
+
+    /** `null` if no text can be sent to it. */
+    private fun cleaned(contact: Contact): Contact? {
+        // No line breaks, because the cursor has one.
+        val name = printable(contact.name, Conversation.MAX_NAME).replace('\n', ' ')
+        val number = printable(contact.number, Conversation.MAX_NAME).replace('\n', ' ')
+        if (name.isEmpty() || !PhoneNumbers.canBeSentTo(number)) return null
+        return Contact(name, number, printable(contact.type, Conversation.MAX_NAME).ifEmpty { null })
+    }
+
+    private fun String?.cleaned() = printable(this, Conversation.MAX_QUERY).ifEmpty { null }
+
+    private fun <T> List<T>.take(request: PageRequest) = take(request.limit.coerceIn(1, PageRequest.MAX_LIMIT))
+
+    /** What comes after the page before. `null` for a cursor that this phone never sent. */
+    private fun <T> List<T>.after(request: PageRequest, position: (T) -> Position): List<T>? {
+        val last = Position.parse(request.cursor ?: return this) ?: return null
+        // By position, not by number: a new text comes first and moves all others.
+        return filter { position(it) < last }
+    }
+
+    /** Where something belongs in time. Written as text, it is the cursor of a page. */
+    private data class Position(val time: Long, val id: Long) : Comparable<Position> {
+        override fun compareTo(other: Position) = compareValuesBy(this, other, { it.time }, { it.id })
+        override fun toString() = "$time:$id"
+
+        companion object {
+            fun parse(text: String): Position? {
+                val time = text.substringBefore(':', "").toLongOrNull() ?: return null
+                return Position(time, text.substringAfter(':').toLongOrNull() ?: return null)
+            }
+        }
+    }
+
+    private val StoredText.position get() = Position(time, id)
+
+    private companion object {
+        /** Sending one text changes the list several times in a row. */
+        const val PAUSE_MILLIS = 500L
+
+        val BY_NAME = compareBy(String.CASE_INSENSITIVE_ORDER, Contact::name).thenBy { it.name }.thenBy { it.number }
+    }
+}
