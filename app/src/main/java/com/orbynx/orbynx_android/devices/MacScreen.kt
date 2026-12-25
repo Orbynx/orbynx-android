@@ -91,8 +91,8 @@ fun MacScreen(
                 "To share it, turn on Usage access for Orbynx in the system settings.", "Allow Screen Time", onAllowScreenTime,
             )
             SharedWithAccess(
-                "Files", sharesFiles, "Names and details of files and folders",
-                "To browse this phone's files on your Macs, turn on All files access for Orbynx in the system settings.",
+                "Files and photos", sharesFiles, "What you open or download on your Macs",
+                "To see this phone's files and photos on your Macs, turn on All files access for Orbynx in the system settings.",
                 "Allow Files", onAllowFiles,
             )
             SharedWithAccess(

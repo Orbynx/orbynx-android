@@ -26,6 +26,8 @@ import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.pairing.PairingService
 import com.orbynx.orbynx_android.pairing.PairingSessionValidator
+import com.orbynx.orbynx_android.photos.MediaStorePhotos
+import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
 import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.shared.LocalNetwork
@@ -50,6 +52,10 @@ class OrbynxApplication : Application() {
         PhoneFiles(Environment.getExternalStorageDirectory(), Environment::isExternalStorageManager) {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
         }
+    }
+    val photos by lazy {
+        val stored = MediaStorePhotos(contentResolver)
+        PhonePhotos(Environment::isExternalStorageManager, stored::all, stored::thumbnail)
     }
     val notifications by lazy {
         PhoneNotifications(

@@ -16,7 +16,7 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <!--
-        Linked Macs browse the files. Without it, Android shows an app only its
+        Linked Macs browse the files and photos. Without it, Android shows an app only its
         own files and media. The user grants it in the system settings.
     -->
     <uses-permission
@@ -78,6 +78,10 @@
             android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".background.FileForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".background.PhotoForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
         <service
