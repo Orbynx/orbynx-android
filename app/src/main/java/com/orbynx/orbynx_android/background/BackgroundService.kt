@@ -1,7 +1,5 @@
 package com.orbynx.orbynx_android.background
 
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
@@ -9,6 +7,9 @@ import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -43,7 +44,7 @@ class PresenceService(private val announcer: PhoneAnnouncer) : BackgroundService
 class ReportService(
     private val sessions: MacSessions,
     /** By topic. */
-    private val reports: Map<String, Flow<PeerMessage>>,
+    private val reports: Map<Subscribe.Topic, Flow<PeerMessage>>,
 ) : BackgroundService {
     override suspend fun run() = sessions.publish(reports)
 }
@@ -72,7 +73,7 @@ class NotificationService(
 ) : BackgroundService {
     override suspend fun run(): Unit = coroutineScope {
         launch { notifications.keepListening() }
-        launch { sessions.publish(mapOf(Topic.NOTIFICATIONS to notifications.updates().flowOn(Dispatchers.Default))) }
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_NOTIFICATIONS to notifications.updates().flowOn(Dispatchers.Default))) }
         sessions.answerNotifications(
             perform = { withContext(Dispatchers.Default) { notifications.perform(it) } },
             image = { withContext(Dispatchers.Default) { notifications.image(it) } },
@@ -86,7 +87,8 @@ class NotificationService(
  */
 class TextService(private val sessions: MacSessions, private val texts: PhoneTexts) : BackgroundService {
     override suspend fun run(): Unit = coroutineScope {
-        launch { sessions.publish(mapOf(Topic.TEXTS to texts.changes().map(PeerMessage::TextsChanged).flowOn(Dispatchers.IO))) }
+        val changes = texts.changes().map { peerMessage { textsChanged = it } }.flowOn(Dispatchers.IO)
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_TEXTS to changes)) }
         sessions.answerTexts(
             list = { withContext(Dispatchers.IO) { texts.answer(it) } },
             markRead = { withContext(Dispatchers.IO) { texts.markRead(it) } },

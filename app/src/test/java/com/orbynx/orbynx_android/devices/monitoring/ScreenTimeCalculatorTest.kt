@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.devices.monitoring
 
-import com.orbynx.orbynx_android.communication.ScreenTime
+import com.orbynx.orbynx_android.communication.screenTimeApp
+import com.orbynx.protocol.ScreenTime
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -24,7 +25,7 @@ class ScreenTimeCalculatorTest {
     private fun days(now: String, vararg events: UsageEvent, first: LocalDate = today): List<ScreenTime.Day> =
         ScreenTimeCalculator(zone).days(events.asSequence(), first, java.time.Instant.ofEpochMilli(at(now))) { it.uppercase() }
 
-    private fun ScreenTime.Day.byApp() = apps.associate { it.id to it.seconds }
+    private fun ScreenTime.Day.byApp() = appsList.associate { it.id to it.seconds }
 
     @Test fun addsUpAppsAndHours() {
         val day = days(
@@ -35,10 +36,10 @@ class ScreenTimeCalculatorTest {
         ).single()
         assertEquals("2026-12-23", day.date)
         assertEquals(26 * 60, day.seconds)
-        assertEquals(listOf(ScreenTime.App("maps", "MAPS", 21 * 60), ScreenTime.App("mail", "MAIL", 5 * 60)), day.apps)
-        assertEquals(24, day.hours.size)
-        assertEquals(listOf(10, 15, 1), day.hours.slice(9..11).map { it / 60 })
-        assertEquals(day.seconds, day.hours.sum())
+        assertEquals(listOf(screenTimeApp("maps", "MAPS", 21 * 60), screenTimeApp("mail", "MAIL", 5 * 60)), day.appsList)
+        assertEquals(24, day.hoursList.size)
+        assertEquals(listOf(10, 15, 1), day.hoursList.slice(9..11).map { it / 60 })
+        assertEquals(day.seconds, day.hoursList.sum())
     }
 
     @Test fun movingBetweenActivitiesOfOneAppHasNoGapAndNoOverlap() {
@@ -92,9 +93,9 @@ class ScreenTimeCalculatorTest {
         val days = days("23T12:00", shown("21T23:30", "maps"), hidden("22T00:15", "maps"), first = today.minusDays(3))
         assertEquals(listOf("2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"), days.map { it.date })
         assertEquals(listOf(0, 1800, 900, 0), days.map { it.seconds })
-        assertEquals(1800, days[1].hours[23])
-        assertEquals(900, days[2].hours[0])
-        assertTrue(days.last().apps.isEmpty())
+        assertEquals(1800, days[1].hoursList[23])
+        assertEquals(900, days[2].hoursList[0])
+        assertTrue(days.last().appsList.isEmpty())
     }
 
     @Test fun oddRecordsDoNoHarm() {
@@ -110,7 +111,7 @@ class ScreenTimeCalculatorTest {
     @Test fun onlyTheMostUsedAppsAreSent() {
         val events = (1..20).flatMap { listOf(shown("23T10:%02d".format(it), "app$it"), hidden("23T10:%02d:%02d".format(it, it), "app$it")) }
         val day = days("23T12:00", *events.toTypedArray()).single()
-        assertEquals((20 downTo 9).map { "app$it" }, day.apps.map { it.id })
+        assertEquals((20 downTo 9).map { "app$it" }, day.appsList.map { it.id })
         assertEquals((1..20).sum(), day.seconds)
     }
 
@@ -122,6 +123,6 @@ class ScreenTimeCalculatorTest {
             first = LocalDate.parse("2026-10-25"),
         ).single()
         assertEquals(4 * 3600, day.seconds)
-        assertEquals(listOf(3600, 7200, 3600, 0), day.hours.slice(1..4))
+        assertEquals(listOf(3600, 7200, 3600, 0), day.hoursList.slice(1..4))
     }
 }

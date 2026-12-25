@@ -1,6 +1,6 @@
 package com.orbynx.orbynx_android.photos
 
-import com.orbynx.orbynx_android.communication.PhotoAlbum.Kind
+import com.orbynx.protocol.PhotoAlbum.Kind
 import java.util.Locale
 
 /**
@@ -13,11 +13,11 @@ import java.util.Locale
 internal data class AlbumKey(val id: String) : Comparable<AlbumKey> {
     val kind: Kind
         get() = when (this) {
-            RECENTS -> Kind.RECENTS
-            CAMERA -> Kind.CAMERA
-            FAVORITES -> Kind.FAVORITES
-            SCREENSHOTS -> Kind.SCREENSHOTS
-            else -> Kind.FOLDER
+            RECENTS -> Kind.KIND_RECENTS
+            CAMERA -> Kind.KIND_CAMERA
+            FAVORITES -> Kind.KIND_FAVORITES
+            SCREENSHOTS -> Kind.KIND_SCREENSHOTS
+            else -> Kind.KIND_FOLDER
         }
 
     val name: String

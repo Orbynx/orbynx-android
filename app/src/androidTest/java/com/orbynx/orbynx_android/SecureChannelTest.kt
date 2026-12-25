@@ -1,14 +1,21 @@
 package com.orbynx.orbynx_android
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.RejectReason
+import com.orbynx.orbynx_android.communication.PAIR_ACCEPT
+import com.orbynx.orbynx_android.communication.PAIR_CONFIRM
+import com.orbynx.orbynx_android.communication.PAIR_STORED
+import com.orbynx.orbynx_android.communication.PING
+import com.orbynx.orbynx_android.communication.PONG
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.decodePeerMessage
+import com.orbynx.orbynx_android.communication.pairRejected
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.MessageFrame
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
+import com.orbynx.protocol.PairReject
+import com.orbynx.protocol.PeerMessage
 import java.io.DataInputStream
 import java.io.EOFException
 import java.net.InetAddress
@@ -61,9 +68,9 @@ class SecureChannelTest {
         }
 
         fun send(payload: ByteArray) = socket.getOutputStream().write(MessageFrame.encode(payload))
-        fun send(message: PeerMessage) = send(session.encrypt(message.encode()))
+        fun send(message: PeerMessage) = send(session.encrypt(message.toByteArray()))
         fun read(): ByteArray = ByteArray(input.readUnsignedShort()).also(input::readFully)
-        fun receive() = PeerMessage.decode(session.decrypt(read()))
+        fun receive() = decodePeerMessage(session.decrypt(read()))
         fun close() = socket.close()
 
         fun handshake(identity: NoiseIdentity) {
@@ -114,11 +121,11 @@ class SecureChannelTest {
         assertEquals(mac.verificationCode, channel.verificationCode)
         assertTrue(channel.verificationCode.matches(Regex("[0-9]{6}")))
 
-        for (message in listOf(PeerMessage.PairConfirm, PeerMessage.PairStored)) {
+        for (message in listOf(PAIR_CONFIRM, PAIR_STORED)) {
             channel.send(message)
             assertEquals(message, mac.receive())
         }
-        for (message in listOf(PeerMessage.PairAccept, PeerMessage.PairReject(RejectReason.EXPIRED))) {
+        for (message in listOf(PAIR_ACCEPT, pairRejected(PairReject.Reason.REASON_EXPIRED))) {
             mac.send(message)
             assertEquals(message, channel.receive(5_000))
         }
@@ -131,10 +138,10 @@ class SecureChannelTest {
         val (channel, mac) = connect()
         val count = 500
         val jobs = listOf(
-            launch { repeat(count) { channel.send(PeerMessage.PairConfirm) } },
-            launch { repeat(count) { mac.send(PeerMessage.PairAccept) } },
-            launch { repeat(count) { assertEquals(PeerMessage.PairAccept, channel.receive(5_000)) } },
-            launch { repeat(count) { assertEquals(PeerMessage.PairConfirm, mac.receive()) } },
+            launch { repeat(count) { channel.send(PAIR_CONFIRM) } },
+            launch { repeat(count) { mac.send(PAIR_ACCEPT) } },
+            launch { repeat(count) { assertEquals(PAIR_ACCEPT, channel.receive(5_000)) } },
+            launch { repeat(count) { assertEquals(PAIR_CONFIRM, mac.receive()) } },
         )
         jobs.forEach { it.join() }
         channel.close()
@@ -153,10 +160,10 @@ class SecureChannelTest {
         assertArrayEquals(macDevice.publicKey, channel.remotePublicKey)
         assertArrayEquals(phone.publicKey, mac.remotePublicKey)
         assertEquals(mac.verificationCode, channel.verificationCode)
-        mac.send(PeerMessage.Ping)
-        assertEquals(PeerMessage.Ping, channel.receive(5_000))
-        channel.send(PeerMessage.Pong)
-        assertEquals(PeerMessage.Pong, mac.receive(5_000))
+        mac.send(PING)
+        assertEquals(PING, channel.receive(5_000))
+        channel.send(PONG)
+        assertEquals(PONG, mac.receive(5_000))
         mac.close()
         assertFails<NetworkError.ConnectionClosed> { channel.receive(5_000) }
     }
@@ -173,8 +180,8 @@ class SecureChannelTest {
     /** Noise refuses messages that arrive in another order than they were encrypted. */
     @Test fun severalCoroutinesCanSend() = test {
         val (channel, mac) = answer()
-        val senders = List(8) { launch(Dispatchers.Default) { repeat(200) { channel.send(PeerMessage.Pong) } } }
-        repeat(8 * 200) { assertEquals(PeerMessage.Pong, mac.receive(5_000)) }
+        val senders = List(8) { launch(Dispatchers.Default) { repeat(200) { channel.send(PONG) } } }
+        repeat(8 * 200) { assertEquals(PONG, mac.receive(5_000)) }
         senders.forEach { it.join() }
         channel.close()
     }
@@ -218,12 +225,12 @@ class SecureChannelTest {
         val (channel, second) = connect()
         assertFails<NetworkError.TimedOut> { channel.receive(200) }
         assertTrue(second.isClosed())
-        assertFails<NetworkError> { channel.send(PeerMessage.PairConfirm) }
+        assertFails<NetworkError> { channel.send(PAIR_CONFIRM) }
     }
 
     @Test fun anAlteredMessageEndsTheChannel() = test {
         val (channel, mac) = connect()
-        val ciphertext = mac.session.encrypt(PeerMessage.PairAccept.encode())
+        val ciphertext = mac.session.encrypt(PAIR_ACCEPT.toByteArray())
         ciphertext[0] = (ciphertext[0].toInt() xor 1).toByte()
         mac.send(ciphertext)
         assertFails<SecureChannelError.SessionFailed> { channel.receive(5_000) }
@@ -233,10 +240,10 @@ class SecureChannelTest {
 
     @Test fun aReplayedMessageEndsTheChannel() = test {
         val (channel, mac) = connect()
-        val ciphertext = mac.session.encrypt(PeerMessage.PairAccept.encode())
+        val ciphertext = mac.session.encrypt(PAIR_ACCEPT.toByteArray())
         mac.send(ciphertext)
         mac.send(ciphertext)
-        assertEquals(PeerMessage.PairAccept, channel.receive(5_000))
+        assertEquals(PAIR_ACCEPT, channel.receive(5_000))
         assertFails<SecureChannelError.SessionFailed> { channel.receive(5_000) }
         assertTrue(mac.isClosed())
         channel.close()
@@ -244,7 +251,7 @@ class SecureChannelTest {
 
     @Test fun anUnknownMessageEndsTheChannel() = test {
         val (channel, mac) = connect()
-        mac.send(mac.session.encrypt(byteArrayOf(0x7F)))
+        mac.send(mac.session.encrypt(byteArrayOf(0x7A, 0)))
         assertFails<SecureChannelError.UnexpectedMessage> { channel.receive(5_000) }
         assertTrue(mac.isClosed())
         channel.close()
@@ -263,7 +270,7 @@ class SecureChannelTest {
                 }
                 try {
                     end.handshake(macIdentity)
-                    while (true) end.send(PeerMessage.PairAccept)
+                    while (true) end.send(PAIR_ACCEPT)
                 } catch (_: Exception) {
                     // The phone left, in the handshake or after it.
                 }

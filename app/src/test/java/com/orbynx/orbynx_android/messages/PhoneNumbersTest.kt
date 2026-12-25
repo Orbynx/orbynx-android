@@ -1,7 +1,9 @@
 package com.orbynx.orbynx_android.messages
 
-import com.orbynx.orbynx_android.communication.Contact
-import com.orbynx.orbynx_android.communication.SendTextRequest
+import com.orbynx.orbynx_android.communication.isValid
+import com.orbynx.orbynx_android.communication.phoneContact
+import com.orbynx.orbynx_android.communication.sendTextRequest
+import com.orbynx.protocol.copy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -32,7 +34,7 @@ class PhoneNumbersTest {
     }
 
     @Test fun findsTheNameForANumber() {
-        val names = ContactNames(listOf(Contact("Maya", "098765 43210"), Contact("Ana", "+44 98765 43210"), Contact("Info", "121")))
+        val names = ContactNames(listOf(phoneContact("Maya", "098765 43210"), phoneContact("Ana", "+44 98765 43210"), phoneContact("Info", "121")))
         assertEquals("Maya", names.name("098765 43210"))
         assertEquals("the whole number counts more than its end", "Ana", names.name("+449876543210"))
         assertEquals("Info", names.name("121"))
@@ -40,10 +42,10 @@ class PhoneNumbersTest {
     }
 
     @Test fun checksWhatAMacWantsToSend() {
-        val request = SendTextRequest(1, "+15550100", "Hi")
+        val request = sendTextRequest(1, "+15550100", "Hi")
         assertTrue(request.isValid)
-        assertTrue(request.copy(text = "😀".repeat(1_600)).isValid)
-        for (text in listOf("", " \n", "a".repeat(1_601))) assertFalse(request.copy(text = text).isValid)
-        for (to in listOf("+", "12", "1+2345", "+1 555 0100", "١٢٣٤")) assertFalse(to, request.copy(to = to).isValid)
+        assertTrue(request.copy { text = "😀".repeat(1_600) }.isValid)
+        for (blank in listOf("", " \n", "a".repeat(1_601))) assertFalse(request.copy { text = blank }.isValid)
+        for (number in listOf("", "+", "12", "1+2345", "+1 555 0100", "١٢٣٤")) assertFalse(number, request.copy { to = number }.isValid)
     }
 }

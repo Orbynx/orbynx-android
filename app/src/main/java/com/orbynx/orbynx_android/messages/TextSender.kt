@@ -9,7 +9,7 @@ import android.content.IntentFilter
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import androidx.core.content.ContextCompat
-import com.orbynx.orbynx_android.communication.SendTextResult.Failure
+import com.orbynx.protocol.SendTextResult.Failure
 import java.util.UUID
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,14 +38,14 @@ class TextSender(private val context: Context) {
                 )
             }
             manager.sendMultipartTextMessage(number, null, ArrayList(parts), ArrayList(sent), null)
-            val codes = withTimeoutOrNull(TIMEOUT_MILLIS) { List(parts.size) { results.receive() } } ?: return Failure.UNCONFIRMED
+            val codes = withTimeoutOrNull(TIMEOUT_MILLIS) { List(parts.size) { results.receive() } } ?: return Failure.FAILURE_UNCONFIRMED
             codes.firstOrNull { it != Activity.RESULT_OK }?.let(::failure)
         } catch (_: SecurityException) {
-            Failure.NO_ACCESS
+            Failure.FAILURE_NO_ACCESS
         } catch (_: IllegalArgumentException) {
-            Failure.FAILED
+            Failure.FAILURE_FAILED
         } catch (_: UnsupportedOperationException) {
-            Failure.FAILED // A device without a mobile network, such as a tablet.
+            Failure.FAILURE_FAILED // A device without a mobile network, such as a tablet.
         } finally {
             context.unregisterReceiver(receiver)
         }
@@ -66,8 +66,8 @@ class TextSender(private val context: Context) {
     }
 
     private fun failure(code: Int): Failure = when (code) {
-        SmsManager.RESULT_ERROR_NO_SERVICE, SmsManager.RESULT_ERROR_RADIO_OFF, SmsManager.RESULT_RADIO_NOT_AVAILABLE -> Failure.NO_SERVICE
-        else -> Failure.FAILED
+        SmsManager.RESULT_ERROR_NO_SERVICE, SmsManager.RESULT_ERROR_RADIO_OFF, SmsManager.RESULT_RADIO_NOT_AVAILABLE -> Failure.FAILURE_NO_SERVICE
+        else -> Failure.FAILURE_FAILED
     }
 
     private companion object {

@@ -12,8 +12,9 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import android.util.Size
 import androidx.core.graphics.createBitmap
-import com.orbynx.orbynx_android.communication.Photo
-import com.orbynx.orbynx_android.communication.Thumbnail
+import com.orbynx.orbynx_android.communication.MAX_CONTENT_BYTES
+import com.orbynx.orbynx_android.communication.PhotoLimits
+import com.orbynx.protocol.photo
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -23,7 +24,7 @@ import kotlin.math.roundToInt
  * such as screenshots, and Android gives a time before 1970 for broken ones.
  */
 internal fun takenSeconds(takenMillis: Long?, modifiedSeconds: Long): Long =
-    (takenMillis?.takeIf { it > 0 }?.div(1000) ?: modifiedSeconds).coerceIn(0, Photo.MAX_TIME)
+    (takenMillis?.takeIf { it > 0 }?.div(1000) ?: modifiedSeconds).coerceIn(0, PhotoLimits.MAX_TIME)
 
 /**
  * The photos that Android knows on the internal storage. Its index leaves out
@@ -48,21 +49,23 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
     private fun photo(row: Cursor): StoredPhoto? {
         val name = row.getString(2) ?: return null
         val isTurned = row.getInt(9) % 180 != 0
-        val width = pixels(row, if (isTurned) 8 else 7)
-        val height = pixels(row, if (isTurned) 7 else 8)
-        val photo = Photo(
-            id = row.getLong(0).toString(),
-            path = row.getString(1).orEmpty().removePrefix("/") + name, // The folder ends with a slash. The top is only that.
-            taken = takenSeconds(if (row.isNull(3)) null else row.getLong(3), row.getLong(4)),
-            size = maxOf(0, row.getLong(5)),
-            type = row.getString(6)?.takeIf { it.length <= Photo.MAX_TYPE_BYTES },
-            width = width.takeIf { height != null },
-            height = height.takeIf { width != null },
-        )
+        val shownWidth = pixels(row, if (isTurned) 8 else 7)
+        val shownHeight = pixels(row, if (isTurned) 7 else 8)
+        val photo = photo {
+            id = row.getLong(0).toString()
+            path = row.getString(1).orEmpty().removePrefix("/") + name // The folder ends with a slash. The top is only that.
+            taken = takenSeconds(if (row.isNull(3)) null else row.getLong(3), row.getLong(4))
+            size = maxOf(0, row.getLong(5))
+            row.getString(6)?.takeIf { it.length <= PhotoLimits.MAX_TYPE_BYTES }?.let { type = it }
+            if (shownWidth != null && shownHeight != null) {
+                width = shownWidth
+                height = shownHeight
+            }
+        }
         return StoredPhoto(photo, isFavorite = row.getInt(10) != 0)
     }
 
-    private fun pixels(row: Cursor, column: Int): Int? = row.getInt(column).takeIf { it in 1..Photo.MAX_PIXELS }
+    private fun pixels(row: Cursor, column: Int): Int? = row.getInt(column).takeIf { it in 1..PhotoLimits.MAX_PIXELS }
 
     /** Blocking. Android makes it once and keeps it. `null` for a photo that is gone or broken. */
     fun thumbnail(id: String): ByteArray? {
@@ -70,7 +73,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), id.toLongOrNull() ?: return null,
         )
         return try {
-            jpeg(resolver.loadThumbnail(photo, Size(Thumbnail.SIZE, Thumbnail.SIZE), null))
+            jpeg(resolver.loadThumbnail(photo, Size(PhotoLimits.THUMBNAIL_SIZE, PhotoLimits.THUMBNAIL_SIZE), null))
         } catch (_: IOException) {
             null
         } catch (_: RuntimeException) {
@@ -80,7 +83,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
 
     private fun jpeg(thumbnail: Bitmap): ByteArray? {
         // Android may give a larger one. JPEG has no transparency, so it gets a white background.
-        val scale = minOf(1f, Thumbnail.SIZE.toFloat() / maxOf(thumbnail.width, thumbnail.height))
+        val scale = minOf(1f, PhotoLimits.THUMBNAIL_SIZE.toFloat() / maxOf(thumbnail.width, thumbnail.height))
         val width = maxOf(1, (thumbnail.width * scale).roundToInt())
         val height = maxOf(1, (thumbnail.height * scale).roundToInt())
         val small = createBitmap(width, height)
@@ -91,7 +94,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
         return QUALITIES.firstNotNullOfOrNull { quality ->
             val bytes = ByteArrayOutputStream()
             small.compress(Bitmap.CompressFormat.JPEG, quality, bytes)
-            bytes.toByteArray().takeIf { it.size <= Thumbnail.MAX_BYTES }
+            bytes.toByteArray().takeIf { it.size <= MAX_CONTENT_BYTES }
         }
     }
 

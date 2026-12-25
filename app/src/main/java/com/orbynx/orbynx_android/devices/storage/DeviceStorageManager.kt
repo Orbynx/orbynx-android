@@ -1,7 +1,7 @@
 package com.orbynx.orbynx_android.devices.storage
 
-import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.security.DeviceIdentity
+import com.orbynx.protocol.DeviceDescription
 import kotlinx.coroutines.flow.Flow
 
 /**

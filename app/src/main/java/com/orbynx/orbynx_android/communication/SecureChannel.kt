@@ -3,6 +3,7 @@ package com.orbynx.orbynx_android.communication
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
+import com.orbynx.protocol.PeerMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -66,12 +67,12 @@ class SecureChannel private constructor(
     private val sendLock = Mutex()
 
     override suspend fun send(message: PeerMessage) = closingOnError(connection, SecureChannelError::SessionFailed) {
-        sendLock.withLock { connection.send(session.encrypt(message.encode())) }
+        sendLock.withLock { connection.send(session.encrypt(message.toByteArray())) }
     }
 
     override suspend fun receive(timeoutMillis: Long): PeerMessage =
         closingOnError(connection, SecureChannelError::SessionFailed) {
-            PeerMessage.decode(session.decrypt(connection.receive(timeoutMillis)))
+            decodePeerMessage(session.decrypt(connection.receive(timeoutMillis)))
         }
 
     /** The session's native memory is freed once nothing can use it any more. */

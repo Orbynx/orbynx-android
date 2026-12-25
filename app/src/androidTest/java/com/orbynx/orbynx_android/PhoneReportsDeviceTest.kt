@@ -2,9 +2,10 @@ package com.orbynx.orbynx_android
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.orbynx.orbynx_android.communication.ScreenTime
+import com.orbynx.orbynx_android.communication.ScreenTimeLimits
 import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
 import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
+import com.orbynx.protocol.ScreenTime
 import java.time.LocalDate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -41,21 +42,21 @@ class PhoneReportsDeviceTest {
     @Test fun withoutAccessThereIsNoScreenTime() {
         allow(false)
         assertFalse(screenTime.isAllowed())
-        assertEquals(ScreenTime(false, emptyList()), screenTime.read())
+        assertEquals(ScreenTime.getDefaultInstance(), screenTime.read())
     }
 
     @Test fun withAccessTheWeekFollowsTheContract() {
         allow(true)
         val report = screenTime.read()
         assertTrue(report.access)
-        assertEquals(ScreenTime.DAYS, report.days.size)
-        assertEquals(LocalDate.now().toString(), report.days.last().date)
-        for (day in report.days) {
-            assertEquals(24, day.hours.size)
-            assertTrue(day.hours.all { it in 0..7_200 })
-            assertTrue(day.apps.size <= ScreenTime.MAX_APPS)
-            for (app in day.apps) {
-                assertTrue(app.id, app.name.codePointCount(0, app.name.length) in 1..ScreenTime.MAX_NAME_LENGTH)
+        assertEquals(ScreenTimeLimits.DAYS, report.daysCount)
+        assertEquals(LocalDate.now().toString(), report.daysList.last().date)
+        for (day in report.daysList) {
+            assertEquals(24, day.hoursCount)
+            assertTrue(day.hoursList.all { it in 0..7_200 })
+            assertTrue(day.appsCount <= ScreenTimeLimits.MAX_APPS)
+            for (app in day.appsList) {
+                assertTrue(app.id, app.name.codePointCount(0, app.name.length) in 1..ScreenTimeLimits.MAX_NAME_LENGTH)
                 assertTrue(app.id, app.seconds in 1..day.seconds)
             }
         }
@@ -71,6 +72,6 @@ class PhoneReportsDeviceTest {
                 it.access
             }
         }
-        assertEquals(ScreenTime.DAYS, report.days.size)
+        assertEquals(ScreenTimeLimits.DAYS, report.daysCount)
     }
 }

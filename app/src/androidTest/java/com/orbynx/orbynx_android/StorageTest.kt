@@ -4,7 +4,8 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.orbynx.orbynx_android.communication.DeviceDescription
+import com.orbynx.orbynx_android.communication.deviceDescription
+import com.orbynx.orbynx_android.communication.isValid
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageError
@@ -14,6 +15,8 @@ import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
 import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.copy
 import java.io.File
 import java.security.KeyFactory
 import java.security.KeyStore
@@ -114,7 +117,7 @@ class StorageTest {
         assertArrayEquals(identity.publicKey, agreement.generateSecret())
     }
 
-    private val mac = DeviceDescription("mac-1", " Ana’s Mac 💻 ", "Mac16,12", "macOS 26.7", "computer")
+    private val mac = deviceDescription("mac-1", " Ana’s Mac 💻 ", "Mac16,12", "macOS 26.7", DeviceDescription.Kind.KIND_COMPUTER)
     private val key = ByteArray(32) { it.toByte() }
     private val otherKey = ByteArray(32) { 9 }
 
@@ -143,7 +146,7 @@ class StorageTest {
             row(first),
         )
         setTime(200)
-        val second = manager.trust(mac.copy(id = "mac-2"), otherKey)
+        val second = manager.trust(mac.copy { id = "mac-2" }, otherKey)
         assertEquals(listOf(row(second), row(first)), manager.devices.first().map(::row))
 
         manager.revoke("mac-2")
@@ -154,7 +157,7 @@ class StorageTest {
         manager.trust(mac, key)
         setTime(200)
         manager.checkCanTrust("mac-1", key)
-        val again = manager.trust(mac.copy(name = "New name", model = "Mac17,1", os = "macOS 27.0"), key)
+        val again = manager.trust(mac.copy { name = "New name"; model = "Mac17,1"; os = "macOS 27.0" }, key)
         assertEquals(listOf("mac-1", "New name", "Mac17,1", "macOS 27.0", key.toHexString(), DeviceIdentity.fingerprint(key), 100L), row(again))
         assertEquals(listOf(row(again)), manager.devices.first().map(::row))
     }
@@ -163,12 +166,12 @@ class StorageTest {
         assertFalse(manager.describe(mac, key))
         manager.trust(mac, key)
         setTime(300)
-        assertFalse("another key", manager.describe(mac.copy(name = "Imposter"), otherKey))
-        assertFalse("another id", manager.describe(mac.copy(id = "mac-2"), key))
+        assertFalse("another key", manager.describe(mac.copy { name = "Imposter" }, otherKey))
+        assertFalse("another id", manager.describe(mac.copy { id = "mac-2" }, key))
         assertEquals(mac.name.trim(), manager.find(key)?.name)
         assertNull(manager.find(otherKey))
 
-        assertTrue(manager.describe(mac.copy(name = " New name ", model = "Mac17,1", os = "macOS 27.0"), key))
+        assertTrue(manager.describe(mac.copy { name = " New name "; model = "Mac17,1"; os = "macOS 27.0" }, key))
         val stored = manager.devices.first().single()
         assertEquals(listOf("New name", "Mac17,1", "macOS 27.0"), listOf(stored.name, stored.model, stored.operatingSystem))
         assertEquals(key.toHexString(), stored.publicKey.toHexString())
@@ -181,9 +184,9 @@ class StorageTest {
     @Test fun aChangedIdentityIsRefusedUntilRevoked() = withTrustedMacs { manager, _ ->
         val stored = manager.trust(mac, key)
         assertRefused<DeviceStorageError.IdentityChanged> { manager.checkCanTrust("mac-1", otherKey) }
-        assertRefused<DeviceStorageError.IdentityChanged> { manager.trust(mac.copy(name = "Imposter"), otherKey) }
+        assertRefused<DeviceStorageError.IdentityChanged> { manager.trust(mac.copy { name = "Imposter" }, otherKey) }
         assertRefused<DeviceStorageError.IdentityInUse> { manager.checkCanTrust("mac-2", key) }
-        assertRefused<DeviceStorageError.IdentityInUse> { manager.trust(mac.copy(id = "mac-2"), key) }
+        assertRefused<DeviceStorageError.IdentityInUse> { manager.trust(mac.copy { id = "mac-2" }, key) }
         assertEquals(listOf(row(stored)), manager.devices.first().map(::row))
 
         manager.revoke("mac-1")
@@ -193,7 +196,7 @@ class StorageTest {
     /** Whoever comes first is pinned. The other must not replace it. */
     @Test fun twoKeysForOneMacAtTheSameTime() = withTrustedMacs { manager, _ ->
         repeat(30) { round ->
-            val device = mac.copy(id = "mac-$round")
+            val device = mac.copy { id = "mac-$round" }
             val results = coroutineScope {
                 List(2) { n ->
                     async(Dispatchers.IO) {
@@ -267,7 +270,7 @@ class StorageTest {
 
     @Test fun describesThisPhoneWithAStableRandomId() {
         val phone = ThisPhone(context).describe()
-        assertTrue("$phone", phone.isValid("phone") || phone.isValid("tablet"))
+        assertTrue("$phone", phone.isValid(DeviceDescription.Kind.KIND_PHONE) || phone.isValid(DeviceDescription.Kind.KIND_TABLET))
         assertEquals(36, phone.id.length)
         assertEquals(phone, ThisPhone(context).describe())
     }

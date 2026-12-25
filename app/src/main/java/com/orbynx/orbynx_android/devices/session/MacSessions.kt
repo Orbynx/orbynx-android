@@ -1,24 +1,33 @@
 package com.orbynx.orbynx_android.devices.session
 
-import com.orbynx.orbynx_android.communication.AlbumListRequest
-import com.orbynx.orbynx_android.communication.DeviceDescription
-import com.orbynx.orbynx_android.communication.FileDownloadRequest
-import com.orbynx.orbynx_android.communication.FileListRequest
+import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
-import com.orbynx.orbynx_android.communication.NotificationCommand
-import com.orbynx.orbynx_android.communication.NotificationImage
-import com.orbynx.orbynx_android.communication.NotificationResult
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhotoListRequest
+import com.orbynx.orbynx_android.communication.NotificationLimits
+import com.orbynx.orbynx_android.communication.PhotoLimits
 import com.orbynx.orbynx_android.communication.SecureChannelError
-import com.orbynx.orbynx_android.communication.MarkReadRequest
-import com.orbynx.orbynx_android.communication.SendTextRequest
-import com.orbynx.orbynx_android.communication.SendTextResult
-import com.orbynx.orbynx_android.communication.Thumbnail
-import com.orbynx.orbynx_android.communication.ThumbnailRequest
+import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.isValid
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
+import com.orbynx.protocol.AlbumListRequest
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadRequest
+import com.orbynx.protocol.FileListRequest
+import com.orbynx.protocol.MarkReadRequest
+import com.orbynx.protocol.NotificationImage
+import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PeerMessage.ContentCase
+import com.orbynx.protocol.PhotoListRequest
+import com.orbynx.protocol.SendTextRequest
+import com.orbynx.protocol.SendTextResult
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.Thumbnail
+import com.orbynx.protocol.ThumbnailRequest
+import com.orbynx.protocol.empty
+import com.orbynx.protocol.helloOrNull
+import com.orbynx.protocol.peerMessage
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,7 +72,7 @@ class MacSessions(
 ) {
     private class Session(val channel: MessageChannel) {
         /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
-        val subscriptions = MutableSharedFlow<Set<String>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val subscriptions = MutableSharedFlow<Set<Subscribe.Topic>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
         /** Folders the Mac asked for and has not got yet. The newest matter most: its user has moved on from the others. */
         val fileRequests = Channel<FileListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
@@ -71,7 +80,7 @@ class MacSessions(
         /** Files the Mac asked for, in this order. The first is being sent, and the first urgent one. One that the Mac cancels disappears. */
         val downloads = MutableStateFlow<List<FileDownloadRequest>>(emptyList())
 
-        /** What the Mac wants with the notifications: a [PeerMessage.Command] or [PeerMessage.LoadImage], in its order. */
+        /** What the Mac wants with the notifications: a command or a request for a picture, in its order. */
         val notificationRequests = Channel<PeerMessage>(Channel.UNLIMITED)
 
         /** Those without an answer yet. */
@@ -154,16 +163,14 @@ class MacSessions(
     private suspend fun meet(visitor: TCPConnection): Pair<DeviceDescription, MessageChannel>? {
         val channel = openChannel(visitor)
         // Read first in any case: closing with unread data could destroy the answer on its way.
-        val hello = channel.receive(HELLO_MILLIS) as? PeerMessage.Hello ?: throw SecureChannelError.UnexpectedMessage()
+        val hello = channel.receive(HELLO_MILLIS).helloOrNull ?: throw SecureChannelError.UnexpectedMessage()
         val mac = devices.find(channel.remotePublicKey)
         if (mac == null) {
-            channel.send(PeerMessage.NotLinked)
+            channel.send(NOT_LINKED)
             return null
         }
-        if (hello.device.id != mac.id || !hello.device.isValid(expectedKind = "computer")) {
-            throw SecureChannelError.UnexpectedMessage()
-        }
-        return hello.device to channel
+        requireContract(hello.id == mac.id && hello.isValid(expectedKind = DeviceDescription.Kind.KIND_COMPUTER))
+        return hello to channel
     }
 
     private suspend fun hold(mac: DeviceDescription, channel: MessageChannel) {
@@ -172,8 +179,8 @@ class MacSessions(
         sessions.getAndUpdate { it + (mac.id to session) }[mac.id]?.channel?.close()
         try {
             // Only now that `unlink` can find the session, so a Mac that is being removed never keeps one.
-            if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(PeerMessage.NotLinked)
-            channel.send(PeerMessage.Hello(describeThisPhone()))
+            if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(NOT_LINKED)
+            channel.send(peerMessage { hello = describeThisPhone() })
             listen(session)
         } finally {
             sessions.update { if (it[mac.id] === session) it - mac.id else it }
@@ -183,50 +190,80 @@ class MacSessions(
     /** Answers the Mac until it says that it removed this phone. */
     private suspend fun listen(session: Session) {
         while (true) {
-            when (val message = session.channel.receive(SILENCE_MILLIS)) {
-                PeerMessage.Ping -> session.channel.send(PeerMessage.Pong)
-                is PeerMessage.Subscribe -> session.subscriptions.tryEmit(message.topics.toSet())
-                is PeerMessage.ListFiles -> session.fileRequests.trySend(message.request)
-                is PeerMessage.Download -> {
-                    val open = session.downloads.value
-                    if (open.size >= FileDownloadRequest.MAX_OPEN || open.any { it.id == message.request.id }) {
-                        throw SecureChannelError.UnexpectedMessage()
-                    }
-                    session.downloads.update { it + message.request }
+            val message = session.channel.receive(SILENCE_MILLIS)
+            when (message.contentCase) {
+                ContentCase.PING -> session.channel.send(PONG)
+                ContentCase.SUBSCRIBE -> session.subscriptions.tryEmit(message.subscribe.topicsList.toSet())
+                ContentCase.LIST_FILES -> {
+                    requireContract(message.listFiles.hasPage())
+                    session.fileRequests.trySend(message.listFiles)
                 }
-                is PeerMessage.CancelDownload -> session.downloads.update { all -> all.filter { it.id != message.id } }
-                is PeerMessage.Command -> {
-                    if (!message.command.isValid) throw SecureChannelError.UnexpectedMessage()
+                ContentCase.DOWNLOAD_FILE -> {
+                    val open = session.downloads.value
+                    requireContract(open.size < FileLimits.MAX_OPEN && open.none { it.id == message.downloadFile.id })
+                    session.downloads.update { it + message.downloadFile }
+                }
+                ContentCase.CANCEL_DOWNLOAD -> session.downloads.update { all -> all.filter { it.id != message.cancelDownload.id } }
+                ContentCase.DISMISS_NOTIFICATIONS -> {
+                    requireContract(message.dismissNotifications.isValid)
                     session.request(message)
                 }
-                is PeerMessage.LoadImage -> session.request(message)
-                is PeerMessage.ListPhotos -> session.photoRequests.trySend(message.request)
-                is PeerMessage.ListAlbums -> session.albumRequests.trySend(message.request)
-                is PeerMessage.LoadThumbnail -> {
-                    if (session.openThumbnailRequests.incrementAndGet() > ThumbnailRequest.MAX_OPEN) throw SecureChannelError.UnexpectedMessage()
-                    session.thumbnailRequests.trySend(message.request)
+                ContentCase.PRESS_NOTIFICATION -> {
+                    requireContract(message.pressNotification.isValid)
+                    session.request(message)
                 }
-                is PeerMessage.ListConversations, is PeerMessage.ListTexts, is PeerMessage.ListContacts -> session.textRequests.trySend(message)
-                is PeerMessage.MarkRead -> {
-                    if (!message.request.isValid) throw SecureChannelError.UnexpectedMessage()
-                    session.readMarks.trySend(message.request)
+                ContentCase.SNOOZE_NOTIFICATION -> {
+                    requireContract(message.snoozeNotification.isValid)
+                    session.request(message)
                 }
-                is PeerMessage.SendText -> {
-                    if (!message.request.isValid || session.openOutgoingTexts.incrementAndGet() > SendTextRequest.MAX_OPEN) {
-                        throw SecureChannelError.UnexpectedMessage()
-                    }
-                    session.outgoingTexts.trySend(message.request)
+                ContentCase.LOAD_IMAGE -> session.request(message)
+                ContentCase.LIST_PHOTOS -> {
+                    requireContract(message.listPhotos.hasPage())
+                    session.photoRequests.trySend(message.listPhotos)
+                }
+                ContentCase.LIST_ALBUMS -> {
+                    requireContract(message.listAlbums.hasPage())
+                    session.albumRequests.trySend(message.listAlbums)
+                }
+                ContentCase.LOAD_THUMBNAIL -> {
+                    requireContract(session.openThumbnailRequests.incrementAndGet() <= PhotoLimits.MAX_OPEN_THUMBNAILS)
+                    session.thumbnailRequests.trySend(message.loadThumbnail)
+                }
+                ContentCase.LIST_CONVERSATIONS -> {
+                    requireContract(message.listConversations.hasPage())
+                    session.textRequests.trySend(message)
+                }
+                ContentCase.LIST_TEXTS -> {
+                    requireContract(message.listTexts.hasPage())
+                    session.textRequests.trySend(message)
+                }
+                ContentCase.LIST_CONTACTS -> {
+                    requireContract(message.listContacts.hasPage())
+                    session.textRequests.trySend(message)
+                }
+                ContentCase.MARK_READ -> {
+                    requireContract(message.markRead.isValid)
+                    session.readMarks.trySend(message.markRead)
+                }
+                ContentCase.SEND_TEXT -> {
+                    requireContract(message.sendText.isValid && session.openOutgoingTexts.incrementAndGet() <= TextLimits.MAX_OPEN)
+                    session.outgoingTexts.trySend(message.sendText)
                 }
                 // The Mac stays listed until this phone's user removes it.
-                PeerMessage.NotLinked -> return
+                ContentCase.NOT_LINKED -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         }
     }
 
     private fun Session.request(message: PeerMessage) {
-        if (openNotificationRequests.incrementAndGet() > NotificationCommand.MAX_OPEN) throw SecureChannelError.UnexpectedMessage()
+        requireContract(openNotificationRequests.incrementAndGet() <= NotificationLimits.MAX_OPEN)
         notificationRequests.trySend(message)
+    }
+
+    /** Ends the session with a Mac that doesn't follow the contract. */
+    private fun requireContract(followsTheContract: Boolean) {
+        if (!followsTheContract) throw SecureChannelError.UnexpectedMessage()
     }
 
     /**
@@ -238,7 +275,7 @@ class MacSessions(
      * never fails, because that would end the session. More than one can
      * publish at a time, with different topics.
      */
-    suspend fun publish(publishers: Map<String, Flow<PeerMessage>>) = forEachSession { publish(it, publishers) }
+    suspend fun publish(publishers: Map<Subscribe.Topic, Flow<PeerMessage>>) = forEachSession { publish(it, publishers) }
 
     /**
      * Answers every connected Mac that asks for a folder, until cancelled.
@@ -269,7 +306,7 @@ class MacSessions(
                         val answer = thumbnail(request)
                         // Before the answer, because the Mac may ask for the next one at once.
                         session.openThumbnailRequests.decrementAndGet()
-                        session.channel.send(PeerMessage.Preview(answer))
+                        session.channel.send(peerMessage { this.thumbnail = answer })
                     }
                 }
             }
@@ -303,14 +340,16 @@ class MacSessions(
      * Otherwise the same rules as [publish].
      */
     suspend fun answerNotifications(
-        perform: suspend (NotificationCommand) -> NotificationResult,
+        perform: suspend (PeerMessage) -> NotificationResult,
         image: suspend (String) -> NotificationImage,
     ) = forEachSession { session ->
         for (request in session.notificationRequests) {
-            val answer = when (request) {
-                is PeerMessage.Command -> PeerMessage.NotificationAnswer(perform(request.command))
-                is PeerMessage.LoadImage -> PeerMessage.Image(image(request.request.id))
-                else -> continue
+            val answer = if (request.hasLoadImage()) {
+                val picture = image(request.loadImage.id)
+                peerMessage { this.image = picture }
+            } else {
+                val result = perform(request)
+                peerMessage { notificationResult = result }
             }
             // Before the answer, because the Mac may use it for the next request at once.
             session.openNotificationRequests.decrementAndGet()
@@ -338,7 +377,7 @@ class MacSessions(
                 val result = send(request)
                 // Before the answer, because the Mac may send the next one at once.
                 session.openOutgoingTexts.decrementAndGet()
-                session.channel.send(PeerMessage.TextResult(result))
+                session.channel.send(peerMessage { textResult = result })
             }
         }
     }
@@ -371,7 +410,7 @@ class MacSessions(
      * way: cancelling `send` would close the channel.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun publish(session: Session, publishers: Map<String, Flow<PeerMessage>>) = session.subscriptions
+    private suspend fun publish(session: Session, publishers: Map<Subscribe.Topic, Flow<PeerMessage>>) = session.subscriptions
         .flatMapLatest { topics -> publishers.filterKeys { it in topics }.values.merge() }
         .collect { session.channel.send(it) }
 
@@ -387,7 +426,7 @@ class MacSessions(
     private suspend fun dismiss(macId: String) {
         val channel = sessions.value[macId]?.channel ?: return
         try {
-            withTimeoutOrNull(GOODBYE_MILLIS) { channel.send(PeerMessage.NotLinked) }
+            withTimeoutOrNull(GOODBYE_MILLIS) { channel.send(NOT_LINKED) }
         } catch (_: NetworkError) {
             // It is gone already.
         } catch (_: SecureChannelError) {
@@ -398,6 +437,9 @@ class MacSessions(
     }
 
     private companion object {
+        val PONG = peerMessage { pong = empty { } }
+        val NOT_LINKED = peerMessage { notLinked = empty { } }
+
         const val HELLO_MILLIS = 10_000L
 
         /** The Mac sends something every 10 seconds. Shared contract. */

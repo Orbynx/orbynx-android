@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.communication
 
 import com.orbynx.orbynx_android.shared.NetworkError
+import com.orbynx.protocol.PeerMessage
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow

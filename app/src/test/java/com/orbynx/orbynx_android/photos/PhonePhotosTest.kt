@@ -1,16 +1,22 @@
 package com.orbynx.orbynx_android.photos
 
-import com.orbynx.orbynx_android.communication.AlbumListRequest
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.orbynx.orbynx_android.communication.MAX_CONTENT_BYTES
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.Photo
-import com.orbynx.orbynx_android.communication.PhotoAlbum
-import com.orbynx.orbynx_android.communication.PhotoListRequest
-import com.orbynx.orbynx_android.communication.Thumbnail
-import com.orbynx.orbynx_android.communication.ThumbnailRequest
+import com.orbynx.orbynx_android.communication.PhotoLimits
+import com.orbynx.orbynx_android.communication.albumListRequest
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.page
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.orbynx_android.communication.photo
+import com.orbynx.orbynx_android.communication.photoListRequest
+import com.orbynx.orbynx_android.communication.thumbnail
+import com.orbynx.orbynx_android.communication.thumbnailRequest
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.Photo
+import com.orbynx.protocol.PhotoAlbum
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.coverOrNull
+import com.orbynx.protocol.peerMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,12 +29,12 @@ class PhonePhotosTest {
     private val thumbnails = HashMap<String, ByteArray>()
     private val photos = PhonePhotos({ isAllowed }, { stored?.map { StoredPhoto(it, it.id in favorites) } }, thumbnails::get)
 
-    private fun photo(id: Int, taken: Long = id.toLong(), path: String = "DCIM/$id.jpg") = Photo("$id", path, taken, 5)
+    private fun photo(id: Int, taken: Long = id.toLong(), path: String = "DCIM/$id.jpg") = photo("$id", path, taken, 5)
 
-    private fun list(limit: Int = 100, cursor: String? = null) = photos.list(PhotoListRequest(7, PageRequest(limit, cursor)))
+    private fun list(limit: Int = 100, cursor: String? = null) = photos.list(photoListRequest(7, pageRequest(limit, cursor)))
 
     private fun page(limit: Int = 100, cursor: String? = null): Page<Photo> =
-        (list(limit, cursor) as PeerMessage.Photos).list.also { assertEquals(7, it.id) }.page
+        list(limit, cursor).photos.also { assertEquals(7, it.id) }.page
 
     private fun ids(page: Page<Photo>) = page.items.map { it.id.toInt() }
 
@@ -59,21 +65,22 @@ class PhonePhotosTest {
         assertEquals(1_798_000_000, takenSeconds(1_798_000_000_999, 5))
         for (broken in listOf(null, 0, -1, -62_169_984_000_000)) assertEquals("$broken", 1_798_000_000, takenSeconds(broken, 1_798_000_000))
         assertEquals(0, takenSeconds(null, -5))
-        assertEquals(Photo.MAX_TIME, takenSeconds(Long.MAX_VALUE, 5))
+        assertEquals(PhotoLimits.MAX_TIME, takenSeconds(Long.MAX_VALUE, 5))
     }
 
     @Test fun aPageFitsInOneFrame() {
         stored = (1..200).map { photo(it, path = "DCIM/" + "é".repeat(250) + "$it.jpg") }
         val page = page(limit = 200)
         assertTrue(page.items.size in 1..199 && page.next != null)
-        assertTrue(list(200).encode().size <= 65_000)
+        assertTrue(list(200).serializedSize <= 65_000)
     }
 
     /** The Mac would end the session for it. */
     @Test fun aStrangePhotoIsLeftOut() {
         val strange = listOf(
             photo(2, path = "DCIM//a.jpg"), photo(3, path = "../a.jpg"), photo(4, path = ""), photo(5, path = "a".repeat(766)),
-            photo(6, taken = -1), photo(7, taken = Long.MAX_VALUE), photo(8).copy(size = -1), photo(9).copy(width = 0), photo(1).copy(id = ""),
+            photo(6, taken = -1), photo(7, taken = Long.MAX_VALUE), photo(8).copy { size = -1 }, photo(9).copy { width = 0 }, photo(1).copy { id = "" },
+            Photo.getDefaultInstance(),
         )
         stored = strange + photo(1)
         assertEquals(listOf(1), ids(page()))
@@ -82,21 +89,21 @@ class PhonePhotosTest {
 
     @Test fun saysWhyThereAreNone() {
         for (cursor in listOf("", "x", "x:1", ":1")) {
-            assertEquals(cursor, PeerMessage.FilesFailed(FileListFailure(7, Reason.UNREADABLE)), list(cursor = cursor))
+            assertEquals(cursor, peerMessage { filesFailed = fileListFailure(7, Reason.REASON_UNREADABLE) }, list(cursor = cursor))
         }
         stored = null
-        assertEquals(PeerMessage.FilesFailed(FileListFailure(7, Reason.UNREADABLE)), list())
+        assertEquals(peerMessage { filesFailed = fileListFailure(7, Reason.REASON_UNREADABLE) }, list())
         isAllowed = false
-        assertEquals(PeerMessage.FilesFailed(FileListFailure(7, Reason.NO_ACCESS)), list())
+        assertEquals(peerMessage { filesFailed = fileListFailure(7, Reason.REASON_NO_ACCESS) }, list())
     }
 
     // Albums
 
     private fun albumPage(limit: Int = 100, cursor: String? = null): Page<PhotoAlbum> =
-        (photos.albums(AlbumListRequest(8, PageRequest(limit, cursor))) as PeerMessage.Albums).list.also { assertEquals(8, it.id) }.page
+        photos.albums(albumListRequest(8, pageRequest(limit, cursor))).albums.also { assertEquals(8, it.id) }.page
 
     private fun photosIn(album: String): List<Int> =
-        ids((photos.list(PhotoListRequest(7, PageRequest(100), album)) as PeerMessage.Photos).list.page)
+        ids(photos.list(photoListRequest(7, pageRequest(100), album)).photos.page)
 
     @Test fun theSpecialAlbumsComeFirstThenTheFoldersByName() {
         val paths = listOf(
@@ -111,8 +118,8 @@ class PhonePhotosTest {
             page.items.map { it.name },
         )
         assertEquals(listOf(8, 1, 2) + List(7) { 1 }, page.items.map { it.count })
-        assertEquals("the newest", listOf("8", "4", "4", "3"), page.items.take(4).map { it.cover?.id })
-        assertEquals(PhotoAlbum.Kind.entries, page.items.map { it.kind }.distinct())
+        assertEquals("the newest", listOf("8", "4", "4", "3"), page.items.take(4).map { it.coverOrNull?.id })
+        assertEquals(PhotoAlbum.Kind.entries - setOf(PhotoAlbum.Kind.KIND_UNSPECIFIED, PhotoAlbum.Kind.UNRECOGNIZED), page.items.map { it.kind }.distinct())
         assertNull(page.next)
         for (album in page.items) assertEquals(album.name, album.count, photosIn(album.id).size)
         assertEquals(listOf(4, 2), photosIn("/favorites"))
@@ -132,7 +139,7 @@ class PhonePhotosTest {
             "Pictures/WhatsApp/1.jpg" to "WhatsApp",
             "Pictures/Camera/1.jpg" to "Camera",
         )) assertEquals(path, name, AlbumKey.of(path).name)
-        assertEquals("only the one in DCIM is the camera's", PhotoAlbum.Kind.FOLDER, AlbumKey.of("Pictures/Camera/1.jpg").kind)
+        assertEquals("only the one in DCIM is the camera's", PhotoAlbum.Kind.KIND_FOLDER, AlbumKey.of("Pictures/Camera/1.jpg").kind)
     }
 
     @Test fun thePagesHaveEveryAlbumOnce() {
@@ -151,25 +158,25 @@ class PhonePhotosTest {
         stored = (1..200).map { photo(it, path = "Pictures/" + "é".repeat(120) + "$it/" + "é".repeat(120) + ".jpg") }
         val page = albumPage(limit = 200)
         assertTrue(page.items.size in 1..199 && page.next != null)
-        assertTrue(photos.albums(AlbumListRequest(8, PageRequest(200))).encode().size <= 65_000)
+        assertTrue(photos.albums(albumListRequest(8, pageRequest(200))).serializedSize <= 65_000)
     }
 
     @Test fun recentsAndFavoritesAreThereWithoutPhotos() {
         assertEquals(listOf("Recents" to 0, "Favorites" to 0), albumPage().items.map { it.name to it.count })
-        assertTrue(albumPage().items.all { it.cover == null })
+        assertTrue(albumPage().items.all { !it.hasCover() })
         stored = null
-        assertEquals(PeerMessage.FilesFailed(FileListFailure(8, Reason.UNREADABLE)), photos.albums(AlbumListRequest(8, PageRequest(9))))
+        assertEquals(peerMessage { filesFailed = fileListFailure(8, Reason.REASON_UNREADABLE) }, photos.albums(albumListRequest(8, pageRequest(9))))
         isAllowed = false
-        assertEquals(PeerMessage.FilesFailed(FileListFailure(8, Reason.NO_ACCESS)), photos.albums(AlbumListRequest(8, PageRequest(9))))
+        assertEquals(peerMessage { filesFailed = fileListFailure(8, Reason.REASON_NO_ACCESS) }, photos.albums(albumListRequest(8, pageRequest(9))))
     }
 
     @Test fun aThumbnailAlwaysHasAnAnswer() {
         thumbnails["1"] = byteArrayOf(1, 2)
-        thumbnails["2"] = ByteArray(Thumbnail.MAX_BYTES + 1)
-        assertEquals(Thumbnail(5, byteArrayOf(1, 2)), photos.thumbnail(ThumbnailRequest(5, "1")))
-        assertEquals("too large for a frame", Thumbnail(5, ByteArray(0)), photos.thumbnail(ThumbnailRequest(5, "2")))
-        assertEquals("gone", Thumbnail(5, ByteArray(0)), photos.thumbnail(ThumbnailRequest(5, "3")))
+        thumbnails["2"] = ByteArray(MAX_CONTENT_BYTES + 1)
+        assertEquals(thumbnail(5, byteArrayOf(1, 2)), photos.thumbnail(thumbnailRequest(5, "1")))
+        assertEquals("too large for a frame", thumbnail(5, ByteArray(0)), photos.thumbnail(thumbnailRequest(5, "2")))
+        assertEquals("gone", thumbnail(5, ByteArray(0)), photos.thumbnail(thumbnailRequest(5, "3")))
         isAllowed = false
-        assertEquals(Thumbnail(5, ByteArray(0)), photos.thumbnail(ThumbnailRequest(5, "1")))
+        assertEquals(thumbnail(5, ByteArray(0)), photos.thumbnail(thumbnailRequest(5, "1")))
     }
 }

@@ -1,20 +1,26 @@
 package com.orbynx.orbynx_android.messages
 
-import com.orbynx.orbynx_android.communication.Contact
-import com.orbynx.orbynx_android.communication.ContactListRequest
-import com.orbynx.orbynx_android.communication.Conversation
-import com.orbynx.orbynx_android.communication.ConversationListRequest
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
-import com.orbynx.orbynx_android.communication.MarkReadRequest
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.SendTextRequest
-import com.orbynx.orbynx_android.communication.SendTextResult
-import com.orbynx.orbynx_android.communication.Text
-import com.orbynx.orbynx_android.communication.TextListRequest
-import com.orbynx.orbynx_android.communication.TextsChange
+import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.contactListRequest
+import com.orbynx.orbynx_android.communication.conversationListRequest
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.markReadRequest
+import com.orbynx.orbynx_android.communication.page
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.orbynx_android.communication.phoneContact
+import com.orbynx.orbynx_android.communication.recipient
+import com.orbynx.orbynx_android.communication.sendTextRequest
+import com.orbynx.orbynx_android.communication.sendTextResult
+import com.orbynx.orbynx_android.communication.textListRequest
+import com.orbynx.orbynx_android.communication.textMessage
+import com.orbynx.protocol.Conversation
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.PhoneContact
+import com.orbynx.protocol.SendTextResult
+import com.orbynx.protocol.TextMessage
+import com.orbynx.protocol.TextsChange
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -35,7 +41,7 @@ class PhoneTextsTest {
         var broken = false
         val texts = ArrayList<StoredText>()
         val contents = HashMap<Long, String>()
-        var contacts: List<Contact>? = emptyList()
+        var contacts: List<PhoneContact>? = emptyList()
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 100)
 
         /** The ids whose content was read. */
@@ -51,7 +57,7 @@ class PhoneTextsTest {
 
         fun add(
             id: Long, thread: Long, number: String, text: String = "Text $id", time: Long = id, mine: Boolean = false, isUnread: Boolean = false,
-            state: Text.State? = null,
+            state: TextMessage.State = TextMessage.State.STATE_UNSPECIFIED,
         ) {
             texts += StoredText(id, thread, number, time * 1_000, mine, state, isUnread)
             contents[id] = text
@@ -75,19 +81,18 @@ class PhoneTextsTest {
     }
 
     private fun conversations(query: String? = null, limit: Int = 100, cursor: String? = null): Page<Conversation> =
-        (texts.conversations(ConversationListRequest(7, PageRequest(limit, cursor), query)) as PeerMessage.Conversations)
-            .list.also { assertEquals(7, it.id) }.page
+        texts.conversations(conversationListRequest(7, pageRequest(limit, cursor), query)).conversations.also { assertEquals(7, it.id) }.page
 
-    private fun texts(conversation: String, limit: Int = 100, cursor: String? = null): Page<Text> =
-        (texts.texts(TextListRequest(8, conversation, PageRequest(limit, cursor))) as PeerMessage.Texts).list.also { assertEquals(8, it.id) }.page
+    private fun texts(conversation: String, limit: Int = 100, cursor: String? = null): Page<TextMessage> =
+        texts.texts(textListRequest(8, conversation, pageRequest(limit, cursor))).texts.also { assertEquals(8, it.id) }.page
 
-    private fun contacts(query: String? = null, limit: Int = 100, cursor: String? = null): Page<Contact> =
-        (texts.contacts(ContactListRequest(9, PageRequest(limit, cursor), query)) as PeerMessage.Contacts).list.also { assertEquals(9, it.id) }.page
+    private fun contacts(query: String? = null, limit: Int = 100, cursor: String? = null): Page<PhoneContact> =
+        texts.contacts(contactListRequest(9, pageRequest(limit, cursor), query)).contacts.also { assertEquals(9, it.id) }.page
 
     private fun <T> allPages(first: Page<T>, next: (String) -> Page<T>) = generateSequence(first) { it.next?.let(next) }.toList()
 
     private fun fillInbox() {
-        store.contacts = listOf(Contact("Maya Chen", "098765 43210"))
+        store.contacts = listOf(phoneContact("Maya Chen", "098765 43210"))
         store.add(1, thread = 1, "+919876543210", "Dinner at seven?")
         store.add(2, thread = 2, "AD-MYBANK", "Your code is 1234", isUnread = true)
         store.add(3, thread = 1, "9876543210", "Yes!", mine = true)
@@ -104,8 +109,8 @@ class PhoneTextsTest {
         assertEquals(listOf("Hello?", "Yes!", "Your code is 1234"), page.items.map { it.text.text })
         assertEquals(listOf(2, 0, 1), page.items.map { it.unread })
         assertEquals(listOf(true, true, false), page.items.map { it.canReply })
-        assertEquals("one number, written in two ways", listOf(Conversation.Recipient("9876543210", "Maya Chen")), page.items[1].recipients)
-        assertEquals(Conversation.Recipient("AD-MYBANK"), page.items[2].recipients.single())
+        assertEquals("one number, written in two ways", listOf(recipient("9876543210", "Maya Chen")), page.items[1].recipientsList)
+        assertEquals(recipient("AD-MYBANK"), page.items[2].recipientsList.single())
         assertEquals(3, page.total)
         assertNull(page.next)
         assertEquals("only the content that is shown is read", listOf(5L, 3L, 2L), store.read)
@@ -114,13 +119,13 @@ class PhoneTextsTest {
     @Test fun withoutTheContactsThereAreOnlyNumbers() {
         fillInbox()
         store.contacts = null
-        assertTrue(conversations().items.all { it.recipients.single().name == null })
+        assertTrue(conversations().items.all { !it.recipientsList.single().hasName() })
     }
 
     @Test fun aTextToSeveralIsOneConversationWithoutAReply() {
         for (id in 1L..25) store.add(id, thread = 1, number = "${5550100 + id}", mine = true)
         val conversation = conversations().items.single()
-        assertEquals(Conversation.MAX_RECIPIENTS, conversation.recipients.size)
+        assertEquals(TextLimits.MAX_RECIPIENTS, conversation.recipientsCount)
         assertEquals(false, conversation.canReply)
     }
 
@@ -146,12 +151,12 @@ class PhoneTextsTest {
 
     @Test fun listsTheTextsOfOneConversation() {
         fillInbox()
-        store.add(6, thread = 1, "9876543210", "Late", mine = true, state = Text.State.FAILED)
+        store.add(6, thread = 1, "9876543210", "Late", mine = true, state = TextMessage.State.STATE_FAILED)
         assertEquals(
-            listOf(Text("6", "Late", 6, true, Text.State.FAILED), Text("3", "Yes!", 3, true), Text("1", "Dinner at seven?", 1, false)),
+            listOf(textMessage("6", "Late", 6, true, TextMessage.State.STATE_FAILED), textMessage("3", "Yes!", 3, true), textMessage("1", "Dinner at seven?", 1, false)),
             texts("1").items,
         )
-        for (gone in listOf("99", "", "x")) assertEquals(Page(emptyList<Text>(), total = 0), texts(gone))
+        for (gone in listOf("99", "", "x")) assertEquals(Page(emptyList<TextMessage>(), total = 0), texts(gone))
     }
 
     @Test fun aNewTextMovesNoOthersToAnotherPage() {
@@ -166,41 +171,41 @@ class PhoneTextsTest {
     /** Anyone can write to this phone, and the Mac would end the session for a text outside the contract. */
     @Test fun strangeTextsAreMadeValidAndFitInOneFrame() {
         for (id in 1L..200) store.add(id, 1, "\n", "\u202E" + "é".repeat(5_000), time = if (id == 200L) Long.MAX_VALUE / 1_000 else -id)
-        val answer = texts.texts(TextListRequest(1, "1", PageRequest(200)))
-        assertTrue(answer.encode().size <= 65_000)
-        val page = (answer as PeerMessage.Texts).list.page
+        val answer = texts.texts(textListRequest(1, "1", pageRequest(200)))
+        assertTrue(answer.serializedSize <= 65_000)
+        val page = answer.texts.page
         assertTrue(page.next != null && page.items.size > 1)
-        assertTrue(page.items.all { it.text == "é".repeat(Text.MAX_LENGTH) && it.time in 0..253_402_300_799 })
+        assertTrue(page.items.all { it.text == "é".repeat(TextLimits.MAX_LENGTH) && it.time in 0..253_402_300_799 })
         val conversation = conversations().items.single()
-        assertEquals("Unknown" to false, conversation.recipients.single().number to conversation.canReply)
+        assertEquals("Unknown" to false, conversation.recipientsList.single().number to conversation.canReply)
     }
 
     @Test fun saysWhyThereIsNothing() {
         fillInbox()
         for (cursor in listOf("x", "1", "a:b")) {
-            assertEquals(failed(8, Reason.UNREADABLE), texts.texts(TextListRequest(8, "1", PageRequest(100, cursor))))
+            assertEquals(failed(8, Reason.REASON_UNREADABLE), texts.texts(textListRequest(8, "1", pageRequest(100, cursor))))
         }
         store.broken = true
-        assertEquals(failed(7, Reason.UNREADABLE), texts.conversations(ConversationListRequest(7, PageRequest(100))))
-        assertEquals(failed(7, Reason.UNREADABLE), texts.conversations(ConversationListRequest(7, PageRequest(100), "a")))
-        assertEquals(failed(8, Reason.UNREADABLE), texts.answer(PeerMessage.ListTexts(TextListRequest(8, "1", PageRequest(100)))))
+        assertEquals(failed(7, Reason.REASON_UNREADABLE), texts.conversations(conversationListRequest(7, pageRequest(100))))
+        assertEquals(failed(7, Reason.REASON_UNREADABLE), texts.conversations(conversationListRequest(7, pageRequest(100), "a")))
+        assertEquals(failed(8, Reason.REASON_UNREADABLE), texts.answer(peerMessage { listTexts = textListRequest(8, "1", pageRequest(100)) }))
         store.allowed = false
-        assertEquals(failed(7, Reason.NO_ACCESS), texts.answer(PeerMessage.ListConversations(ConversationListRequest(7, PageRequest(100)))))
+        assertEquals(failed(7, Reason.REASON_NO_ACCESS), texts.answer(peerMessage { listConversations = conversationListRequest(7, pageRequest(100)) }))
         store.contacts = null
-        assertEquals(failed(9, Reason.NO_ACCESS), texts.answer(PeerMessage.ListContacts(ContactListRequest(9, PageRequest(100)))))
+        assertEquals(failed(9, Reason.REASON_NO_ACCESS), texts.answer(peerMessage { listContacts = contactListRequest(9, pageRequest(100)) }))
     }
 
-    private fun failed(id: Int, reason: Reason) = PeerMessage.FilesFailed(FileListFailure(id, reason))
+    private fun failed(id: Int, reason: Reason) = peerMessage { filesFailed = fileListFailure(id, reason) }
 
     // Contacts
 
     @Test fun listsContactsByNameWithoutDoubles() {
         store.contacts = listOf(
-            Contact("maya", "+91 98765 43210", "Mobile"), Contact("Ana", "5550101", "Home"), Contact("maya", "9876543210", "WhatsApp"),
-            Contact("maya", "5550102"), Contact("", "5550103"), Contact("Code", "*123#"), Contact("Zoë\nB", "5550104"),
+            phoneContact("maya", "+91 98765 43210", "Mobile"), phoneContact("Ana", "5550101", "Home"), phoneContact("maya", "9876543210", "WhatsApp"),
+            phoneContact("maya", "5550102"), phoneContact("", "5550103"), phoneContact("Code", "*123#"), phoneContact("Zoë\nB", "5550104"),
         )
         assertEquals(
-            listOf(Contact("Ana", "5550101", "Home"), Contact("maya", "+91 98765 43210", "Mobile"), Contact("maya", "5550102"), Contact("Zoë B", "5550104")),
+            listOf(phoneContact("Ana", "5550101", "Home"), phoneContact("maya", "+91 98765 43210", "Mobile"), phoneContact("maya", "5550102"), phoneContact("Zoë B", "5550104")),
             contacts().items,
         )
         assertEquals(listOf("Ana"), contacts("AN").items.map { it.name })
@@ -208,7 +213,7 @@ class PhoneTextsTest {
     }
 
     @Test fun thePagesOfTheContactsHaveEverythingOnce() {
-        store.contacts = (1..25).map { Contact(if (it % 2 == 0) "Ana" else "ana", "${5550100 + it}") }
+        store.contacts = (1..25).map { phoneContact(if (it % 2 == 0) "Ana" else "ana", "${5550100 + it}") }
         val pages = allPages(contacts(limit = 10)) { contacts(limit = 10, cursor = it) }
         assertEquals(listOf(10, 10, 5), pages.map { it.items.size })
         assertEquals(25, pages.flatMap { it.items }.toSet().size)
@@ -218,26 +223,26 @@ class PhoneTextsTest {
 
     @Test fun sendsAText() = runTest {
         fillInbox()
-        assertEquals(SendTextResult(1, conversation = "3"), texts.send(SendTextRequest(1, "+15550100", "Hi")))
-        assertEquals(SendTextResult(2), texts.send(SendTextRequest(2, "+15550199", "New")))
-        failure = SendTextResult.Failure.NO_SERVICE
-        assertEquals(SendTextResult(3, failure = failure), texts.send(SendTextRequest(3, "+15550100", "Hi")))
+        assertEquals(sendTextResult(1, conversation = "3"), texts.send(sendTextRequest(1, "+15550100", "Hi")))
+        assertEquals(sendTextResult(2), texts.send(sendTextRequest(2, "+15550199", "New")))
+        failure = SendTextResult.Failure.FAILURE_NO_SERVICE
+        assertEquals(sendTextResult(3, failure = failure), texts.send(sendTextRequest(3, "+15550100", "Hi")))
         assertEquals(listOf("+15550100" to "Hi", "+15550199" to "New", "+15550100" to "Hi"), sent)
 
         store.allowed = false
-        assertEquals(SendTextResult(4, failure = SendTextResult.Failure.NO_ACCESS), texts.send(SendTextRequest(4, "+15550100", "Hi")))
+        assertEquals(sendTextResult(4, failure = SendTextResult.Failure.FAILURE_NO_ACCESS), texts.send(sendTextRequest(4, "+15550100", "Hi")))
         assertEquals("never without access", 3, sent.size)
     }
 
     // Read on a Mac
 
     private fun unread(texts: PhoneTexts = this.texts) =
-        (texts.conversations(ConversationListRequest(1, PageRequest(100))) as PeerMessage.Conversations).list.page.items.associate { it.id to it.unread }
+        texts.conversations(conversationListRequest(1, pageRequest(100))).conversations.page.items.associate { it.id to it.unread }
 
     @Test fun whatAMacHasShownIsReadAlsoAfterARestart() {
         fillInbox()
         assertEquals(mapOf("3" to 2, "1" to 0, "2" to 1), unread())
-        texts.markRead(MarkReadRequest("3", "5"))
+        texts.markRead(markReadRequest("3", "5"))
         assertEquals(mapOf("3" to 0, "1" to 0, "2" to 1), unread())
         assertEquals("the app was restarted", 0, unread(PhoneTexts(store, marks) { _, _ -> null })["3"])
 
@@ -248,20 +253,20 @@ class PhoneTextsTest {
     /** One that arrived meanwhile was not on the Mac's screen yet. */
     @Test fun onlyTextsUpToTheSeenOneAreRead() {
         fillInbox()
-        texts.markRead(MarkReadRequest("3", "4"))
+        texts.markRead(markReadRequest("3", "4"))
         assertEquals(1, unread()["3"])
-        texts.markRead(MarkReadRequest("3", "5"))
-        texts.markRead(MarkReadRequest("3", "4")) // Another Mac is behind.
+        texts.markRead(markReadRequest("3", "5"))
+        texts.markRead(markReadRequest("3", "4")) // Another Mac is behind.
         assertEquals("it never goes back", 0, unread()["3"])
     }
 
     @Test fun aMarkForATextThatIsNotThereChangesNothing() {
         fillInbox()
         for ((conversation, text) in listOf("3" to "2", "3" to "99", "9" to "5", "a" to "5", "3" to "a")) {
-            texts.markRead(MarkReadRequest(conversation, text))
+            texts.markRead(markReadRequest(conversation, text))
         }
         store.broken = true
-        texts.markRead(MarkReadRequest("3", "5"))
+        texts.markRead(markReadRequest("3", "5"))
         store.broken = false
         assertTrue(marks.saved.isEmpty())
         assertEquals(2, unread()["3"])
@@ -273,11 +278,11 @@ class PhoneTextsTest {
         backgroundScope.launch { texts.changes().collect(told::add) }
         advanceTimeBy(1_000)
         assertEquals(1, told.size)
-        texts.markRead(MarkReadRequest("3", "5"))
+        texts.markRead(markReadRequest("3", "5"))
         advanceTimeBy(1_000)
         assertEquals(2, told.size)
         // Otherwise a Mac that marks after each change would do it forever.
-        texts.markRead(MarkReadRequest("3", "5"))
+        texts.markRead(markReadRequest("3", "5"))
         advanceTimeBy(1_000)
         assertEquals(2, told.size)
     }
@@ -299,15 +304,15 @@ class PhoneTextsTest {
 
     @Test fun tellsMacsWhenTheUserAllowsIt() = runTest {
         store.allowed = false
-        val told = ArrayList<TextsChange>()
-        backgroundScope.launch { texts.changes().collect(told::add) }
+        val told = ArrayList<Boolean>()
+        backgroundScope.launch { texts.changes().collect { told += it.access } }
         runCurrent()
         texts.checkAccess()
         advanceTimeBy(1_000)
-        assertEquals(listOf(TextsChange(false)), told)
+        assertEquals(listOf(false), told)
         store.allowed = true
         assertTrue(texts.checkAccess())
         advanceTimeBy(1_000)
-        assertEquals(listOf(TextsChange(false), TextsChange(true)), told)
+        assertEquals(listOf(false, true), told)
     }
 }

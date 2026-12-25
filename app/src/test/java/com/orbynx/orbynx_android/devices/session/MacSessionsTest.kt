@@ -1,38 +1,61 @@
 package com.orbynx.orbynx_android.devices.session
 
-import com.orbynx.orbynx_android.communication.AlbumList
-import com.orbynx.orbynx_android.communication.AlbumListRequest
-import com.orbynx.orbynx_android.communication.BatteryStatus
-import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
-import com.orbynx.orbynx_android.communication.FileData
-import com.orbynx.orbynx_android.communication.FileDownloadRequest
-import com.orbynx.orbynx_android.communication.FileList
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListRequest
-import com.orbynx.orbynx_android.communication.FileStart
-import com.orbynx.orbynx_android.communication.ImageRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
-import com.orbynx.orbynx_android.communication.MarkReadRequest
-import com.orbynx.orbynx_android.communication.NotificationCommand
-import com.orbynx.orbynx_android.communication.NotificationImage
-import com.orbynx.orbynx_android.communication.NotificationResult
+import com.orbynx.orbynx_android.communication.NOT_LINKED
+import com.orbynx.orbynx_android.communication.PAIR_ACCEPT
+import com.orbynx.orbynx_android.communication.PAIR_CONFIRM
+import com.orbynx.orbynx_android.communication.PING
+import com.orbynx.orbynx_android.communication.PONG
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhotoList
-import com.orbynx.orbynx_android.communication.PhotoListRequest
-import com.orbynx.orbynx_android.communication.ScreenTime
 import com.orbynx.orbynx_android.communication.SecureChannelError
-import com.orbynx.orbynx_android.communication.SendTextRequest
-import com.orbynx.orbynx_android.communication.SendTextResult
-import com.orbynx.orbynx_android.communication.TextListRequest
-import com.orbynx.orbynx_android.communication.Thumbnail
-import com.orbynx.orbynx_android.communication.ThumbnailRequest
-import com.orbynx.orbynx_android.communication.Topic
+import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.albumList
+import com.orbynx.orbynx_android.communication.albumListRequest
+import com.orbynx.orbynx_android.communication.batteryStatus
+import com.orbynx.orbynx_android.communication.deviceDescription
+import com.orbynx.orbynx_android.communication.dismissNotifications
+import com.orbynx.orbynx_android.communication.downloadCancelled
+import com.orbynx.orbynx_android.communication.fileData
+import com.orbynx.orbynx_android.communication.fileDownloadRequest
+import com.orbynx.orbynx_android.communication.fileEnded
+import com.orbynx.orbynx_android.communication.fileList
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.fileListRequest
+import com.orbynx.orbynx_android.communication.fileStart
+import com.orbynx.orbynx_android.communication.imageRequest
+import com.orbynx.orbynx_android.communication.markReadRequest
+import com.orbynx.orbynx_android.communication.notificationImage
+import com.orbynx.orbynx_android.communication.notificationResult
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.orbynx_android.communication.pairRequested
+import com.orbynx.orbynx_android.communication.photoList
+import com.orbynx.orbynx_android.communication.photoListRequest
+import com.orbynx.orbynx_android.communication.pressNotification
+import com.orbynx.orbynx_android.communication.sendTextRequest
+import com.orbynx.orbynx_android.communication.sendTextResult
+import com.orbynx.orbynx_android.communication.snoozeNotification
+import com.orbynx.orbynx_android.communication.subscribed
+import com.orbynx.orbynx_android.communication.textListRequest
+import com.orbynx.orbynx_android.communication.thumbnail
+import com.orbynx.orbynx_android.communication.thumbnailRequest
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
 import com.orbynx.orbynx_android.shared.TCPConnection
+import com.orbynx.protocol.AlbumListRequest
+import com.orbynx.protocol.BatteryStatus
+import com.orbynx.protocol.ContactListRequest
+import com.orbynx.protocol.ConversationListRequest
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadRequest
+import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.MarkReadRequest
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PhotoListRequest
+import com.orbynx.protocol.ScreenTime
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.peerMessage
 import java.net.Socket
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,8 +80,8 @@ import org.junit.Test
 /** The test plays the Macs. Time is virtual. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MacSessionsTest {
-    private val mac = DeviceDescription("mac-1", "Studio", "Mac15,3", "macOS 27.2", "computer")
-    private val phone = DeviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", "phone")
+    private val mac = deviceDescription("mac-1", "Studio", "Mac15,3", "macOS 27.2", DeviceDescription.Kind.KIND_COMPUTER)
+    private val phone = deviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", DeviceDescription.Kind.KIND_PHONE)
     private val key = ByteArray(32) { 7 }
     private val dao = FakeTrustedMacDao()
     private val devices = DeviceStorageManager(dao) { 5 }
@@ -67,8 +90,8 @@ class MacSessionsTest {
     private var handshake: suspend () -> MessageChannel = { error("no visitor expected") }
     private var handshakes = 0
     private val battery = MutableStateFlow<PeerMessage>(battery(50))
-    private val screenTime = MutableStateFlow<PeerMessage>(PeerMessage.ScreenTimeReport(ScreenTime(false, emptyList())))
-    private val publishers = mapOf(Topic.BATTERY to battery, Topic.SCREEN_TIME to screenTime)
+    private val screenTime = MutableStateFlow<PeerMessage>(peerMessage { screenTime = ScreenTime.getDefaultInstance() })
+    private val publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery, Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)
     private val sessions = MacSessions(devices, { phone }) {
         handshakes += 1
         handshake()
@@ -94,9 +117,9 @@ class MacSessionsTest {
     private suspend fun TestScope.connect(): Pair<FakeMessageChannel, Job> {
         devices.trust(mac, key)
         val (channel, job) = visit()
-        channel.says(PeerMessage.Hello(mac))
+        channel.says(peerMessage { hello = mac })
         runCurrent()
-        assertEquals(listOf(PeerMessage.Hello(phone)), channel.sent.value)
+        assertEquals(listOf(peerMessage { hello = phone }), channel.sent.value)
         assertEquals(setOf("mac-1"), connected())
         return channel to job
     }
@@ -104,21 +127,21 @@ class MacSessionsTest {
     // Opening
 
     @Test fun aLinkedMacGetsASession() = test {
-        devices.trust(mac.copy(name = "Old name", os = "macOS 26.0"), key)
+        devices.trust(mac.copy { name = "Old name"; os = "macOS 26.0" }, key)
         val (channel, job) = visit()
         assertTrue("this phone says nothing first", channel.sent.value.isEmpty())
         assertTrue(connected().isEmpty())
 
-        channel.says(PeerMessage.Hello(mac.copy(name = " New name ")))
+        channel.says(peerMessage { hello = mac.copy { name = " New name " } })
         runCurrent()
         assertEquals(setOf("mac-1"), connected())
         val stored = dao.rows.value.single()
         assertEquals(listOf("New name", "Mac15,3", "macOS 27.2"), listOf(stored.name, stored.model, stored.operatingSystem))
 
-        channel.says(PeerMessage.Ping)
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
+        channel.says(PING)
         runCurrent()
-        assertEquals(listOf(PeerMessage.Hello(phone), PeerMessage.Pong, PeerMessage.Pong), channel.sent.value)
+        assertEquals(listOf(peerMessage { hello = phone }, PONG, PONG), channel.sent.value)
 
         channel.hangsUp()
         job.join()
@@ -130,18 +153,18 @@ class MacSessionsTest {
         devices.trust(mac, ByteArray(32) { 9 }) // The same id with another key.
         val (channel, job) = visit()
         assertTrue(channel.sent.value.isEmpty())
-        channel.says(PeerMessage.Hello(mac.copy(name = "Imposter")))
+        channel.says(peerMessage { hello = mac.copy { name = "Imposter" } })
         job.join()
-        assertEquals(listOf(PeerMessage.NotLinked), channel.sent.value)
+        assertEquals(listOf(NOT_LINKED), channel.sent.value)
         assertTrue(connected().isEmpty())
         assertEquals("Studio", dao.rows.value.single().name)
     }
 
     @Test fun aLinkedKeyNeedsItsOwnIdAndAValidDescription() = test {
         devices.trust(mac, key)
-        for (device in listOf(mac.copy(id = "mac-2"), mac.copy(kind = "phone"), mac.copy(name = " "), mac.copy(name = "a\u202Eb"))) {
+        for (device in listOf(mac.copy { id = "mac-2" }, mac.copy { kind = DeviceDescription.Kind.KIND_PHONE }, mac.copy { clearKind() }, mac.copy { name = " " }, mac.copy { name = "a\u202Eb" })) {
             val (channel, job) = visit()
-            channel.says(PeerMessage.Hello(device))
+            channel.says(peerMessage { hello = device })
             job.join()
             assertTrue("$device", channel.sent.value.isEmpty())
             assertTrue(connected().isEmpty())
@@ -152,7 +175,7 @@ class MacSessionsTest {
     @Test fun helloMustComeFirst() = test {
         devices.trust(mac, key)
         val others = listOf(
-            PeerMessage.Ping, PeerMessage.NotLinked, PeerMessage.PairConfirm, PeerMessage.PairRequest(UUID.randomUUID(), mac),
+            PING, NOT_LINKED, PAIR_CONFIRM, pairRequested(UUID.randomUUID(), mac),
         )
         for (message in others) {
             val (channel, job) = visit()
@@ -172,12 +195,12 @@ class MacSessionsTest {
         devices.trust(mac, key)
         dao.beforeDescribe = { throw IllegalStateException("disk full") }
         val (channel, job) = visit()
-        channel.says(PeerMessage.Hello(mac))
+        channel.says(peerMessage { hello = mac })
         job.join()
         assertTrue(connected().isEmpty())
         dao.beforeDescribe = {}
         val (second, secondJob) = visit()
-        second.says(PeerMessage.Hello(mac))
+        second.says(peerMessage { hello = mac })
         runCurrent()
         assertEquals(setOf("mac-1"), connected())
         secondJob.cancel()
@@ -186,11 +209,11 @@ class MacSessionsTest {
     // While it is open
 
     @Test fun otherMessagesEndTheSession() = test {
-        for (message in listOf(PeerMessage.Hello(mac), PeerMessage.Pong, PeerMessage.PairAccept, files(1), start(1), data(1, 1), PeerMessage.End(1))) {
+        for (message in listOf(peerMessage { hello = mac }, PONG, PAIR_ACCEPT, files(1), start(1), data(1, 1), fileEnded(1))) {
             val (channel, job) = connect()
             channel.says(message)
             job.join()
-            assertEquals("$message", listOf(PeerMessage.Hello(phone)), channel.sent.value)
+            assertEquals("$message", listOf(peerMessage { hello = phone }), channel.sent.value)
             assertTrue(connected().isEmpty())
         }
     }
@@ -199,7 +222,7 @@ class MacSessionsTest {
         val (channel, job) = connect()
         repeat(10) {
             advanceTimeBy(24_000)
-            channel.says(PeerMessage.Ping)
+            channel.says(PING)
             runCurrent()
         }
         assertEquals(setOf("mac-1"), connected())
@@ -222,9 +245,9 @@ class MacSessionsTest {
     @Test fun twoMacsCanBeConnected() = test {
         val (_, firstJob) = connect()
         val otherKey = ByteArray(32) { 8 }
-        devices.trust(mac.copy(id = "mac-2"), otherKey)
+        devices.trust(mac.copy { id = "mac-2" }, otherKey)
         val (second, secondJob) = visit(FakeMessageChannel(otherKey))
-        second.says(PeerMessage.Hello(mac.copy(id = "mac-2")))
+        second.says(peerMessage { hello = mac.copy { id = "mac-2" } })
         runCurrent()
         assertEquals(setOf("mac-1", "mac-2"), connected())
         firstJob.cancel()
@@ -235,7 +258,7 @@ class MacSessionsTest {
 
     // Subscriptions
 
-    private fun battery(level: Int) = PeerMessage.Battery(BatteryStatus(level, BatteryStatus.State.DISCHARGING))
+    private fun battery(level: Int) = peerMessage { battery = batteryStatus(level, BatteryStatus.State.STATE_DISCHARGING) }
 
     @Test fun aMacGetsOnlyWhatItSubscribedTo() = test {
         val (channel, job) = connect()
@@ -243,15 +266,15 @@ class MacSessionsTest {
         runCurrent()
         assertEquals("nothing before it asks", 1, channel.sent.value.size)
 
-        channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY, "from-the-future")))
+        channel.says(peerMessage { subscribe = Subscribe.newBuilder().addTopics(Subscribe.Topic.TOPIC_BATTERY).addTopicsValue(99).build() })
         runCurrent()
         battery.value = battery(48)
         runCurrent()
         assertEquals(listOf(battery(49), battery(48)), channel.sent.value.drop(1))
 
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         runCurrent()
-        assertEquals("the session goes on", PeerMessage.Pong, channel.sent.value.last())
+        assertEquals("the session goes on", PONG, channel.sent.value.last())
         job.cancel()
         runCurrent()
         assertEquals("nobody listens any more", 0, battery.subscriptionCount.value)
@@ -259,7 +282,7 @@ class MacSessionsTest {
 
     @Test fun subscribingAgainReplacesAndRefreshes() = test {
         val (channel, job) = connect()
-        val both = PeerMessage.Subscribe(listOf(Topic.BATTERY, Topic.SCREEN_TIME))
+        val both = subscribed(Subscribe.Topic.TOPIC_BATTERY, Subscribe.Topic.TOPIC_SCREEN_TIME)
         repeat(2) {
             channel.says(both)
             runCurrent()
@@ -268,7 +291,7 @@ class MacSessionsTest {
         assertEquals(current + current, channel.sent.value.drop(1))
         assertEquals(1, battery.subscriptionCount.value)
 
-        channel.says(PeerMessage.Subscribe(emptyList()))
+        channel.says(subscribed())
         runCurrent()
         battery.value = battery(12)
         runCurrent()
@@ -277,9 +300,9 @@ class MacSessionsTest {
     }
 
     @Test fun aMacThatLeavesEndsItsSubscription() = test {
-        for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(PeerMessage.NotLinked) })) {
+        for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(NOT_LINKED) })) {
             val (channel, job) = connect()
-            channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
+            channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
             runCurrent()
             assertEquals(1, battery.subscriptionCount.value)
             leaves(channel)
@@ -293,17 +316,17 @@ class MacSessionsTest {
     @Test fun aReportThatCannotBeSentEndsTheSession() = test {
         val (channel, job) = connect()
         channel.failsToSend = battery.value
-        channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
+        channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
         job.join()
         assertTrue(connected().isEmpty())
     }
 
     @Test fun theHeartbeatDoesNotNeedThePublisher() = runTest {
         val (channel, job) = connect()
-        channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
-        channel.says(PeerMessage.Ping)
+        channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
+        channel.says(PING)
         runCurrent()
-        assertEquals(listOf(PeerMessage.Hello(phone), PeerMessage.Pong), channel.sent.value)
+        assertEquals(listOf(peerMessage { hello = phone }, PONG), channel.sent.value)
 
         val publishing = launch { sessions.publish(publishers) }
         runCurrent()
@@ -319,11 +342,11 @@ class MacSessionsTest {
     @Test fun oneBrokenSessionDoesNotStopTheOthers() = test {
         val (broken, brokenJob) = connect()
         val otherKey = ByteArray(32) { 8 }
-        devices.trust(mac.copy(id = "mac-2"), otherKey)
+        devices.trust(mac.copy { id = "mac-2" }, otherKey)
         val (healthy, healthyJob) = visit(FakeMessageChannel(otherKey))
-        healthy.says(PeerMessage.Hello(mac.copy(id = "mac-2")))
+        healthy.says(peerMessage { hello = mac.copy { id = "mac-2" } })
         broken.failsToSend = battery(49)
-        for (channel in listOf(broken, healthy)) channel.says(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
+        for (channel in listOf(broken, healthy)) channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
         runCurrent()
 
         battery.value = battery(49)
@@ -337,8 +360,8 @@ class MacSessionsTest {
 
     // Files
 
-    private fun listFiles(id: Int) = PeerMessage.ListFiles(FileListRequest(id, "DCIM", PageRequest(100)))
-    private fun files(id: Int) = PeerMessage.Files(FileList(id, Page(emptyList(), total = 0)))
+    private fun listFiles(id: Int) = peerMessage { listFiles = fileListRequest(id, "DCIM", pageRequest(100)) }
+    private fun files(id: Int) = peerMessage { files = fileList(id, Page(emptyList(), total = 0)) }
 
     @Test fun aMacGetsTheFoldersItAsksFor() = test {
         val (channel, job) = connect()
@@ -362,9 +385,9 @@ class MacSessionsTest {
         channel.says(listFiles(0))
         runCurrent()
         for (id in 1..100) channel.says(listFiles(id))
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         runCurrent()
-        assertEquals(PeerMessage.Pong, channel.sent.value.last())
+        assertEquals(PONG, channel.sent.value.last())
         service.cancel()
 
         // Only the newest are still worth an answer.
@@ -390,17 +413,36 @@ class MacSessionsTest {
         againJob.cancel()
     }
 
+    /** Protocol Buffers read a request without its page like any other. */
+    @Test fun aRequestWithoutItsPageEndsTheSession() = test {
+        val requests = listOf(
+            peerMessage { listFiles = listFiles(1).listFiles.copy { clearPage() } },
+            peerMessage { listPhotos = PhotoListRequest.getDefaultInstance() },
+            peerMessage { listAlbums = AlbumListRequest.getDefaultInstance() },
+            peerMessage { listConversations = ConversationListRequest.getDefaultInstance() },
+            peerMessage { listTexts = listTexts(1).listTexts.copy { clearPage() } },
+            peerMessage { listContacts = ContactListRequest.getDefaultInstance() },
+        )
+        for (request in requests) {
+            val (channel, job) = connect()
+            channel.says(request)
+            job.join()
+            assertEquals("${request.contentCase}", 1, channel.sent.value.size)
+            assertTrue(connected().isEmpty())
+        }
+    }
+
     // Photos
 
-    private fun photos(id: Int) = PeerMessage.Photos(PhotoList(id, Page(emptyList(), total = 0)))
-    private fun albums(id: Int) = PeerMessage.Albums(AlbumList(id, Page(emptyList(), total = 0)))
-    private fun loadThumbnail(id: Int) = PeerMessage.LoadThumbnail(ThumbnailRequest(id, "$id"))
-    private fun preview(id: Int) = PeerMessage.Preview(Thumbnail(id, byteArrayOf(1)))
+    private fun photos(id: Int) = peerMessage { photos = photoList(id, Page(emptyList(), total = 0)) }
+    private fun albums(id: Int) = peerMessage { albums = albumList(id, Page(emptyList(), total = 0)) }
+    private fun loadThumbnail(id: Int) = peerMessage { loadThumbnail = thumbnailRequest(id, "$id") }
+    private fun preview(id: Int) = peerMessage { thumbnail = thumbnail(id, byteArrayOf(1)) }
 
     @Test fun aMacGetsThePhotosItAsksFor() = test {
         val (channel, job) = connect()
-        channel.says(PeerMessage.ListAlbums(AlbumListRequest(2, PageRequest(100)))) // Kept until the service runs.
-        channel.says(PeerMessage.ListPhotos(PhotoListRequest(1, PageRequest(100), "DCIM")))
+        channel.says(peerMessage { listAlbums = albumListRequest(2, pageRequest(100)) }) // Kept until the service runs.
+        channel.says(peerMessage { listPhotos = photoListRequest(1, pageRequest(100), "DCIM") })
         val service = launch { sessions.answerPhotos({ albums(it.id) }, { photos(it.id) }, { preview(it.id).thumbnail }) }
         runCurrent()
         repeat(40) {
@@ -419,12 +461,12 @@ class MacSessionsTest {
             sessions.answerPhotos({ awaitCancellation() }, { photos(it.id) }) { if (it.id == 1) awaitCancellation() else preview(it.id).thumbnail }
         }
         val (channel, job) = connect()
-        channel.says(PeerMessage.ListAlbums(AlbumListRequest(4, PageRequest(100))))
+        channel.says(peerMessage { listAlbums = albumListRequest(4, pageRequest(100)) })
         for (id in 1..2) channel.says(loadThumbnail(id))
-        channel.says(PeerMessage.ListPhotos(PhotoListRequest(3, PageRequest(100))))
-        channel.says(PeerMessage.Ping)
+        channel.says(peerMessage { listPhotos = photoListRequest(3, pageRequest(100)) })
+        channel.says(PING)
         runCurrent()
-        assertEquals(setOf(preview(2), photos(3), PeerMessage.Pong), channel.sent.value.drop(1).toSet())
+        assertEquals(setOf(preview(2), photos(3), PONG), channel.sent.value.drop(1).toSet())
         service.cancel()
         runCurrent()
         for (id in 4..18) channel.says(loadThumbnail(id))
@@ -437,10 +479,10 @@ class MacSessionsTest {
 
     // Texts
 
-    private fun listTexts(id: Int) = PeerMessage.ListTexts(TextListRequest(id, "3", PageRequest(100)))
-    private fun noTexts(id: Int) = PeerMessage.FilesFailed(FileListFailure(id, FileListFailure.Reason.UNREADABLE))
-    private fun sendText(request: Int, to: String = "+15550100") = PeerMessage.SendText(SendTextRequest(request, to, "Hi"))
-    private fun textSent(request: Int) = PeerMessage.TextResult(SendTextResult(request, "3"))
+    private fun listTexts(id: Int) = peerMessage { listTexts = textListRequest(id, "3", pageRequest(100)) }
+    private fun noTexts(id: Int) = peerMessage { filesFailed = fileListFailure(id, FileListFailure.Reason.REASON_UNREADABLE) }
+    private fun sendText(request: Int, to: String = "+15550100") = peerMessage { sendText = sendTextRequest(request, to, "Hi") }
+    private fun textSent(request: Int) = peerMessage { textResult = sendTextResult(request, "3") }
 
     @Test fun listsAndSendsTexts() = test {
         val (channel, job) = connect()
@@ -448,7 +490,7 @@ class MacSessionsTest {
         channel.says(sendText(1))
         runCurrent()
         assertEquals(1, channel.sent.value.size)
-        val service = launch { sessions.answerTexts({ noTexts((it as PeerMessage.ListTexts).request.id) }, {}, { SendTextResult(it.request, "3") }) }
+        val service = launch { sessions.answerTexts({ noTexts(it.listTexts.id) }, {}, { sendTextResult(it.request, "3") }) }
         runCurrent()
         repeat(40) {
             channel.says(sendText(2 + it))
@@ -472,11 +514,11 @@ class MacSessionsTest {
             }
         }
         val (channel, job) = connect()
-        for (request in 1..SendTextRequest.MAX_OPEN) channel.says(sendText(request))
+        for (request in 1..TextLimits.MAX_OPEN) channel.says(sendText(request))
         channel.says(listTexts(9))
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         runCurrent()
-        assertEquals(setOf(noTexts(9), PeerMessage.Pong), channel.sent.value.drop(1).toSet())
+        assertEquals(setOf(noTexts(9), PONG), channel.sent.value.drop(1).toSet())
         assertEquals("one after the other", listOf(1), started)
         channel.says(sendText(17))
         job.join()
@@ -501,13 +543,13 @@ class MacSessionsTest {
         val service = launch { sessions.answerTexts({ noTexts(1) }, { seen += it }) { awaitCancellation() } }
         val (channel, job) = connect()
         channel.says(sendText(1)) // Waits for the mobile network, and must not hold it up.
-        channel.says(PeerMessage.MarkRead(MarkReadRequest("3", "42")))
-        channel.says(PeerMessage.MarkRead(MarkReadRequest("4", "43")))
+        channel.says(peerMessage { markRead = markReadRequest("3", "42") })
+        channel.says(peerMessage { markRead = markReadRequest("4", "43") })
         runCurrent()
-        assertEquals(listOf(MarkReadRequest("3", "42"), MarkReadRequest("4", "43")), seen)
+        assertEquals(listOf(markReadRequest("3", "42"), markReadRequest("4", "43")), seen)
         assertEquals("it has no answer", 1, channel.sent.value.size)
 
-        channel.says(PeerMessage.MarkRead(MarkReadRequest("3", "")))
+        channel.says(peerMessage { markRead = markReadRequest("3", "") })
         job.join()
         assertEquals("outside the contract", 2, seen.size)
         assertTrue(connected().isEmpty())
@@ -516,33 +558,33 @@ class MacSessionsTest {
 
     // Notifications
 
-    private fun clear(request: Int) = PeerMessage.Command(NotificationCommand.Clear(request, listOf("a".repeat(32))))
-    private fun done(request: Int) = PeerMessage.NotificationAnswer(NotificationResult(request))
+    private fun clear(request: Int) = peerMessage { dismissNotifications = dismissNotifications(request, listOf("a".repeat(32))) }
+    private fun done(request: Int) = peerMessage { notificationResult = notificationResult(request) }
 
     @Test fun commandsAndPicturesAreAnsweredInOrder() = test {
         val (channel, job) = connect()
         channel.says(clear(1)) // Kept until the service runs.
-        channel.says(PeerMessage.LoadImage(ImageRequest("x")))
+        channel.says(peerMessage { loadImage = imageRequest("x") })
         runCurrent()
         assertEquals(1, channel.sent.value.size)
-        val service = launch { sessions.answerNotifications({ NotificationResult(it.request) }, { NotificationImage(it) }) }
+        val service = launch { sessions.answerNotifications({ notificationResult(it.dismissNotifications.request) }, { notificationImage(it) }) }
         repeat(40) {
             channel.says(clear(2 + it))
             runCurrent()
         }
-        assertEquals(listOf(done(1), PeerMessage.Image(NotificationImage("x"))) + (2..41).map(::done), channel.sent.value.drop(1))
+        assertEquals(listOf(done(1), peerMessage { image = notificationImage("x") }) + (2..41).map(::done), channel.sent.value.drop(1))
         assertEquals(setOf("mac-1"), connected())
         service.cancel()
         job.cancel()
     }
 
     @Test fun aSlowCommandDoesNotHoldUpTheHeartbeatAndTooManyEndTheSession() = test {
-        val service = launch { sessions.answerNotifications({ awaitCancellation() }, { NotificationImage(it) }) }
+        val service = launch { sessions.answerNotifications({ awaitCancellation() }, { notificationImage(it) }) }
         val (channel, job) = connect()
         for (request in 1..16) channel.says(clear(request))
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         runCurrent()
-        assertEquals(PeerMessage.Pong, channel.sent.value.last())
+        assertEquals(PONG, channel.sent.value.last())
         channel.says(clear(17))
         job.join()
         assertTrue(connected().isEmpty())
@@ -550,9 +592,14 @@ class MacSessionsTest {
     }
 
     @Test fun aCommandOutsideTheContractEndsTheSession() = test {
-        for (command in listOf(NotificationCommand.Clear(1, emptyList()), NotificationCommand.Snooze(1, "a".repeat(32), 0))) {
+        val commands = listOf(
+            peerMessage { dismissNotifications = dismissNotifications(1, emptyList()) },
+            peerMessage { pressNotification = pressNotification(1, "", "", 0) },
+            peerMessage { snoozeNotification = snoozeNotification(1, "a".repeat(32), 0) },
+        )
+        for (command in commands) {
             val (channel, job) = connect()
-            channel.says(PeerMessage.Command(command))
+            channel.says(command)
             job.join()
             assertTrue(connected().isEmpty())
         }
@@ -560,9 +607,9 @@ class MacSessionsTest {
 
     // Downloads
 
-    private fun download(id: Int) = PeerMessage.Download(FileDownloadRequest(id, "DCIM/$id.jpg"))
-    private fun start(id: Int) = PeerMessage.Start(FileStart(id, 3, 5))
-    private fun data(id: Int, part: Int) = PeerMessage.Data(FileData(id, byteArrayOf(part.toByte())))
+    private fun download(id: Int) = peerMessage { downloadFile = fileDownloadRequest(id, "DCIM/$id.jpg") }
+    private fun start(id: Int) = peerMessage { fileStart = fileStart(id, 3, 5) }
+    private fun data(id: Int, part: Int) = peerMessage { fileData = fileData(id, byteArrayOf(part.toByte())) }
 
     /** A file in three parts, one each second. */
     private fun slowFile(request: FileDownloadRequest): Flow<PeerMessage> = flow {
@@ -571,10 +618,10 @@ class MacSessionsTest {
             delay(1_000)
             emit(data(request.id, part))
         }
-        emit(PeerMessage.End(request.id))
+        emit(fileEnded(request.id))
     }
 
-    private fun answer(id: Int) = listOf(start(id), data(id, 1), data(id, 2), data(id, 3), PeerMessage.End(id))
+    private fun answer(id: Int) = listOf(start(id), data(id, 1), data(id, 2), data(id, 3), fileEnded(id))
 
     @Test fun filesAreSentOneAfterTheOther() = test {
         val (channel, job) = connect()
@@ -597,15 +644,15 @@ class MacSessionsTest {
         val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..2) channel.says(download(id))
         advanceTimeBy(1_500)
-        channel.says(PeerMessage.Download(FileDownloadRequest(3, "DCIM/3.jpg", urgent = true)))
+        channel.says(peerMessage { downloadFile = fileDownloadRequest(3, "DCIM/3.jpg", urgent = true) })
         advanceTimeBy(3_001)
-        assertEquals(PeerMessage.End(3), channel.sent.value.last { it is PeerMessage.End })
+        assertEquals(fileEnded(3), channel.sent.value.last { it.hasFileEnd() })
         advanceTimeBy(5_000)
         val files = channel.sent.value.drop(1).groupBy {
-            when (it) {
-                is PeerMessage.Start -> it.start.id
-                is PeerMessage.Data -> it.data.id
-                else -> (it as PeerMessage.End).id
+            when {
+                it.hasFileStart() -> it.fileStart.id
+                it.hasFileData() -> it.fileData.id
+                else -> it.fileEnd.id
             }
         }
         assertEquals(mapOf(1 to answer(1), 2 to answer(2), 3 to answer(3)), files)
@@ -618,9 +665,9 @@ class MacSessionsTest {
         val service = launch { sessions.sendFiles(::slowFile) }
         channel.says(download(1))
         advanceTimeBy(1_500)
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         runCurrent()
-        assertEquals(listOf(start(1), data(1, 1), PeerMessage.Pong), channel.sent.value.drop(1))
+        assertEquals(listOf(start(1), data(1, 1), PONG), channel.sent.value.drop(1))
         service.cancel()
         job.cancel()
     }
@@ -630,9 +677,9 @@ class MacSessionsTest {
         val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..3) channel.says(download(id))
         advanceTimeBy(1_500)
-        channel.says(PeerMessage.CancelDownload(1)) // Being sent.
-        channel.says(PeerMessage.CancelDownload(2)) // Waiting.
-        channel.says(PeerMessage.CancelDownload(9)) // Unknown, or over already.
+        channel.says(downloadCancelled(1)) // Being sent.
+        channel.says(downloadCancelled(2)) // Waiting.
+        channel.says(downloadCancelled(9)) // Unknown, or over already.
         advanceTimeBy(10_000)
         assertEquals(listOf(start(1), data(1, 1)) + answer(3), channel.sent.value.drop(1))
         assertEquals(setOf("mac-1"), connected())
@@ -650,7 +697,7 @@ class MacSessionsTest {
         }
         val (channel, job) = connect()
         for (id in 1..16) channel.says(download(id))
-        channel.says(PeerMessage.CancelDownload(3))
+        channel.says(downloadCancelled(3))
         channel.says(download(17))
         runCurrent()
         assertEquals("a cancelled one makes room", setOf("mac-1"), connected())
@@ -706,9 +753,9 @@ class MacSessionsTest {
         waiting.first().cancel()
         runCurrent()
         val (channel, job) = visit()
-        channel.says(PeerMessage.Hello(mac))
+        channel.says(peerMessage { hello = mac })
         runCurrent()
-        assertEquals("their places are free again", PeerMessage.Hello(phone), channel.sent.value.single())
+        assertEquals("their places are free again", peerMessage { hello = phone }, channel.sent.value.single())
         job.cancel()
         session.cancel()
         waiting.forEach { it.cancel() }
@@ -724,7 +771,7 @@ class MacSessionsTest {
 
     @Test fun removingAConnectedMacTellsItFirst() = test {
         val (channel, job) = connect()
-        dao.beforeDelete = { assertEquals(PeerMessage.NotLinked, channel.sent.value.last()) }
+        dao.beforeDelete = { assertEquals(NOT_LINKED, channel.sent.value.last()) }
         sessions.unlink("mac-1")
         job.join()
         assertTrue(channel.closed)
@@ -739,7 +786,7 @@ class MacSessionsTest {
     }
 
     @Test fun aMacThatIsGoneDoesNotDelayItsRemoval() = test {
-        for (goes in listOf<(FakeMessageChannel) -> Unit>({ it.isStuck = true }, { it.failsToSend = PeerMessage.NotLinked })) {
+        for (goes in listOf<(FakeMessageChannel) -> Unit>({ it.isStuck = true }, { it.failsToSend = NOT_LINKED })) {
             val (channel, job) = connect()
             goes(channel)
             val start = currentTime
@@ -755,9 +802,9 @@ class MacSessionsTest {
         devices.trust(mac, key)
         dao.beforeDescribe = { devices.revoke("mac-1") }
         val (channel, job) = visit()
-        channel.says(PeerMessage.Hello(mac))
+        channel.says(peerMessage { hello = mac })
         job.join()
-        assertEquals(listOf(PeerMessage.NotLinked), channel.sent.value)
+        assertEquals(listOf(NOT_LINKED), channel.sent.value)
         assertTrue(connected().isEmpty())
         assertTrue("it is not added again", dao.rows.value.isEmpty())
     }
@@ -770,14 +817,14 @@ class MacSessionsTest {
             val visit = visit()
             channel = visit.first
             job = visit.second
-            channel.says(PeerMessage.Hello(mac))
+            channel.says(peerMessage { hello = mac })
             runCurrent()
-            assertEquals(PeerMessage.Hello(phone), channel.sent.value.single())
+            assertEquals(peerMessage { hello = phone }, channel.sent.value.single())
         }
         sessions.unlink("mac-1")
         oldJob.join()
         job.join()
-        assertEquals(PeerMessage.NotLinked, channel.sent.value.last())
+        assertEquals(NOT_LINKED, channel.sent.value.last())
         assertTrue(channel.closed)
         assertTrue(connected().isEmpty())
         assertTrue(dao.rows.value.isEmpty())

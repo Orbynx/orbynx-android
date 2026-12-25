@@ -1,26 +1,35 @@
 package com.orbynx.orbynx_android.messages
 
-import com.orbynx.orbynx_android.communication.Contact
-import com.orbynx.orbynx_android.communication.ContactList
-import com.orbynx.orbynx_android.communication.ContactListRequest
-import com.orbynx.orbynx_android.communication.Conversation
-import com.orbynx.orbynx_android.communication.ConversationList
-import com.orbynx.orbynx_android.communication.ConversationListRequest
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
-import com.orbynx.orbynx_android.communication.MarkReadRequest
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.Photo
-import com.orbynx.orbynx_android.communication.SendTextRequest
-import com.orbynx.orbynx_android.communication.SendTextResult
-import com.orbynx.orbynx_android.communication.Text
-import com.orbynx.orbynx_android.communication.TextList
-import com.orbynx.orbynx_android.communication.TextListRequest
-import com.orbynx.orbynx_android.communication.TextsChange
-import com.orbynx.orbynx_android.communication.encodedSize
+import com.orbynx.orbynx_android.communication.MAX_PAGE_ITEMS
+import com.orbynx.orbynx_android.communication.PhotoLimits
+import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.contactsMessage
+import com.orbynx.orbynx_android.communication.conversationsMessage
+import com.orbynx.orbynx_android.communication.cursorOrNull
 import com.orbynx.orbynx_android.communication.firstPage
+import com.orbynx.orbynx_android.communication.listFailed
+import com.orbynx.orbynx_android.communication.textsMessage
 import com.orbynx.orbynx_android.shared.printable
+import com.orbynx.protocol.ContactListRequest
+import com.orbynx.protocol.Conversation
+import com.orbynx.protocol.ConversationKt
+import com.orbynx.protocol.ConversationListRequest
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.MarkReadRequest
+import com.orbynx.protocol.PageRequest
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PeerMessage.ContentCase
+import com.orbynx.protocol.PhoneContact
+import com.orbynx.protocol.SendTextRequest
+import com.orbynx.protocol.SendTextResult
+import com.orbynx.protocol.TextListRequest
+import com.orbynx.protocol.TextMessage
+import com.orbynx.protocol.TextsChange
+import com.orbynx.protocol.conversation
+import com.orbynx.protocol.phoneContact
+import com.orbynx.protocol.sendTextResult
+import com.orbynx.protocol.textMessage
+import com.orbynx.protocol.textsChange
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -46,7 +55,8 @@ data class StoredText(
     /** Unix milliseconds. */
     val time: Long,
     val mine: Boolean,
-    val state: Text.State? = null,
+    /** Unspecified if it arrived or was sent. */
+    val state: TextMessage.State = TextMessage.State.STATE_UNSPECIFIED,
     val isUnread: Boolean = false,
 )
 
@@ -65,7 +75,7 @@ interface TextStore {
     fun search(query: String): Set<Long>?
 
     /** Every number of every contact. */
-    fun contacts(): List<Contact>?
+    fun contacts(): List<PhoneContact>?
 
     /** The conversation with a number. */
     fun thread(number: String): Long?
@@ -110,9 +120,9 @@ class PhoneTexts(
         checkAccess()
         emitAll(
             access.flatMapLatest { isAllowed ->
-                if (!isAllowed) return@flatMapLatest flowOf(TextsChange(access = false))
+                if (!isAllowed) return@flatMapLatest flowOf(textsChange { this.access = false })
                 merge(store.changes(), marked).onStart { emit(Unit) }.conflate().transform {
-                    emit(TextsChange(access = true))
+                    emit(textsChange { this.access = true })
                     delay(PAUSE_MILLIS)
                 }
             },
@@ -120,16 +130,16 @@ class PhoneTexts(
     }
 
     /** Blocking. Always has an answer to a request for a list of conversations, texts or contacts. */
-    fun answer(request: PeerMessage): PeerMessage = when (request) {
-        is PeerMessage.ListConversations -> conversations(request.request)
-        is PeerMessage.ListTexts -> texts(request.request)
-        is PeerMessage.ListContacts -> contacts(request.request)
+    fun answer(request: PeerMessage): PeerMessage = when (request.contentCase) {
+        ContentCase.LIST_CONVERSATIONS -> conversations(request.listConversations)
+        ContentCase.LIST_TEXTS -> texts(request.listTexts)
+        ContentCase.LIST_CONTACTS -> contacts(request.listContacts)
         else -> error("Not a request for a list")
     }
 
-    /** Blocking. Always has an answer: [PeerMessage.Conversations] or [PeerMessage.FilesFailed]. */
+    /** Blocking. Always has an answer: `conversations` or `filesFailed`. */
     fun conversations(request: ConversationListRequest): PeerMessage = answer(request.id) {
-        val query = request.query.cleaned()
+        val query = cleanedQuery(request.query)
         val names = ContactNames(store.contacts().orEmpty()) // Without the contacts, there are only numbers.
         val found = if (query == null) null else store.search(query) ?: return@answer null
         val all = (store.texts() ?: return@answer null).groupBy { it.thread }.values.mapNotNull { texts ->
@@ -142,40 +152,43 @@ class PhoneTexts(
         }.sortedByDescending { it.position }
         val rest = all.after(request.page) { it.position } ?: return@answer null
         val contents = store.contents(rest.take(request.page).map { it.text.id }) ?: return@answer null
-        val page = firstPage(rest, request.page, all.size, Conversation::encodedSize, { it.position.toString() }) {
-            Conversation(
-                id = it.text.thread.toString(), recipients = it.recipients, text = it.text.withContent(contents), unread = it.unread,
-                canReply = it.recipients.size == 1 && PhoneNumbers.canBeSentTo(it.recipients.single().number),
-            )
+        val page = firstPage(rest, request.page, all.size, { it.position.toString() }) {
+            conversation {
+                id = it.text.thread.toString()
+                recipients += it.recipients
+                text = it.text.withContent(contents)
+                unread = it.unread
+                canReply = it.recipients.size == 1 && PhoneNumbers.canBeSentTo(it.recipients.single().number)
+            }
         }
-        PeerMessage.Conversations(ConversationList(request.id, page))
+        conversationsMessage(request.id, page)
     }
 
-    /** Blocking. Always has an answer: [PeerMessage.Texts] or [PeerMessage.FilesFailed]. A conversation that is gone is empty. */
+    /** Blocking. Always has an answer: `texts` or `filesFailed`. A conversation that is gone is empty. */
     fun texts(request: TextListRequest): PeerMessage = answer(request.id) {
         val thread = request.conversation.toLongOrNull()
         val all = if (thread == null) emptyList() else store.texts(thread)?.sortedByDescending { it.position } ?: return@answer null
         val rest = all.after(request.page) { it.position } ?: return@answer null
         val contents = store.contents(rest.take(request.page).map { it.id }) ?: return@answer null
-        val page = firstPage(rest, request.page, all.size, Text::encodedSize, { it.position.toString() }) { it.withContent(contents) }
-        PeerMessage.Texts(TextList(request.id, page))
+        val page = firstPage(rest, request.page, all.size, { it.position.toString() }) { it.withContent(contents) }
+        textsMessage(request.id, page)
     }
 
-    /** Blocking. Always has an answer: [PeerMessage.Contacts] or [PeerMessage.FilesFailed]. */
+    /** Blocking. Always has an answer: `contacts` or `filesFailed`. */
     fun contacts(request: ContactListRequest): PeerMessage {
-        val query = request.query.cleaned()
-        val stored = store.contacts() ?: return PeerMessage.FilesFailed(FileListFailure(request.id, Reason.NO_ACCESS))
+        val query = cleanedQuery(request.query)
+        val stored = store.contacts() ?: return listFailed(request.id, Reason.REASON_NO_ACCESS)
         val all = stored.mapNotNull(::cleaned)
             .filter { query == null || it.name.contains(query, ignoreCase = true) || PhoneNumbers.matches(it.number, query) }
             // Chat apps add every contact a second time.
             .distinctBy { it.name to PhoneNumbers.key(it.number) }
             .sortedWith(BY_NAME)
-        val rest = request.page.cursor?.let { cursor ->
-            val last = Contact(cursor.substringBefore('\n'), cursor.substringAfter('\n'))
+        val rest = request.page.cursorOrNull?.let { cursor ->
+            val last = contact(cursor.substringBefore('\n'), cursor.substringAfter('\n'))
             all.filter { BY_NAME.compare(it, last) > 0 }
         } ?: all
-        val page = firstPage(rest, request.page, all.size, Contact::encodedSize, { "${it.name}\n${it.number}" }) { it }
-        return PeerMessage.Contacts(ContactList(request.id, page))
+        val page = firstPage(rest, request.page, all.size, { "${it.name}\n${it.number}" }) { it }
+        return contactsMessage(request.id, page)
     }
 
     /** Blocking. A mark never goes back, and one for a text that is gone changes nothing. */
@@ -198,15 +211,19 @@ class PhoneTexts(
 
     /** Sends a valid request. It always has an answer, after the mobile network has said something. */
     suspend fun send(request: SendTextRequest): SendTextResult {
-        if (!store.isAllowed()) return SendTextResult(request.request, failure = SendTextResult.Failure.NO_ACCESS)
-        val failure = send(request.to, request.text)
-        return SendTextResult(request.request, if (failure == null) store.thread(request.to)?.toString() else null, failure)
+        val why = if (store.isAllowed()) send(request.to, request.text) else SendTextResult.Failure.FAILURE_NO_ACCESS
+        val thread = if (why == null) store.thread(request.to) else null
+        return sendTextResult {
+            this.request = request.request
+            thread?.let { conversation = it.toString() }
+            why?.let { failure = it }
+        }
     }
 
     /** `null` from [make] means that it can't be read. */
     private inline fun answer(id: Int, make: () -> PeerMessage?): PeerMessage {
-        if (!store.isAllowed()) return PeerMessage.FilesFailed(FileListFailure(id, Reason.NO_ACCESS))
-        return make() ?: PeerMessage.FilesFailed(FileListFailure(id, Reason.UNREADABLE))
+        if (!store.isAllowed()) return listFailed(id, Reason.REASON_NO_ACCESS)
+        return make() ?: listFailed(id, Reason.REASON_UNREADABLE)
     }
 
     private class Thread(
@@ -220,37 +237,50 @@ class PhoneTexts(
 
     /** One text to several numbers is stored once for each of them. */
     private fun recipients(texts: List<StoredText>, names: ContactNames): List<Conversation.Recipient> =
-        texts.sortedByDescending { it.position }.distinctBy { PhoneNumbers.key(it.number) }.take(Conversation.MAX_RECIPIENTS).map {
-            Conversation.Recipient(
-                number = printable(it.number, Conversation.MAX_NAME).ifEmpty { "Unknown" },
-                name = names.name(it.number)?.let { name -> printable(name, Conversation.MAX_NAME) }?.ifEmpty { null },
-            )
+        texts.sortedByDescending { it.position }.distinctBy { PhoneNumbers.key(it.number) }.take(TextLimits.MAX_RECIPIENTS).map {
+            ConversationKt.recipient {
+                number = printable(it.number, TextLimits.MAX_NAME).ifEmpty { "Unknown" }
+                printable(names.name(it.number), TextLimits.MAX_NAME).ifEmpty { null }?.let { known -> name = known }
+            }
         }
 
     private fun Conversation.Recipient.matches(query: String) =
-        name?.contains(query, ignoreCase = true) == true || PhoneNumbers.matches(number, query)
+        name.contains(query, ignoreCase = true) || PhoneNumbers.matches(number, query)
 
-    private fun StoredText.withContent(contents: Map<Long, String>) = Text(
-        id = id.toString(), text = printable(contents[id], Text.MAX_LENGTH),
-        time = (time / 1_000).coerceIn(0, Photo.MAX_TIME), mine = mine, state = state,
-    )
-
-    /** `null` if no text can be sent to it. */
-    private fun cleaned(contact: Contact): Contact? {
-        // No line breaks, because the cursor has one.
-        val name = printable(contact.name, Conversation.MAX_NAME).replace('\n', ' ')
-        val number = printable(contact.number, Conversation.MAX_NAME).replace('\n', ' ')
-        if (name.isEmpty() || !PhoneNumbers.canBeSentTo(number)) return null
-        return Contact(name, number, printable(contact.type, Conversation.MAX_NAME).ifEmpty { null })
+    private fun StoredText.withContent(contents: Map<Long, String>): TextMessage {
+        val stored = this
+        return textMessage {
+            id = stored.id.toString()
+            text = printable(contents[stored.id], TextLimits.MAX_LENGTH)
+            time = (stored.time / 1_000).coerceIn(0, PhotoLimits.MAX_TIME)
+            mine = stored.mine
+            state = stored.state
+        }
     }
 
-    private fun String?.cleaned() = printable(this, Conversation.MAX_QUERY).ifEmpty { null }
+    /** `null` if no text can be sent to it. */
+    private fun cleaned(contact: PhoneContact): PhoneContact? {
+        // No line breaks, because the cursor has one.
+        val name = printable(contact.name, TextLimits.MAX_NAME).replace('\n', ' ')
+        val number = printable(contact.number, TextLimits.MAX_NAME).replace('\n', ' ')
+        if (name.isEmpty() || !PhoneNumbers.canBeSentTo(number)) return null
+        return contact(name, number, printable(contact.type, TextLimits.MAX_NAME))
+    }
 
-    private fun <T> List<T>.take(request: PageRequest) = take(request.limit.coerceIn(1, PageRequest.MAX_LIMIT))
+    private fun contact(name: String, number: String, type: String = ""): PhoneContact = phoneContact {
+        this.name = name
+        this.number = number
+        if (type.isNotEmpty()) this.type = type
+    }
+
+    /** `null` if there is none. */
+    private fun cleanedQuery(query: String) = printable(query, TextLimits.MAX_QUERY).ifEmpty { null }
+
+    private fun <T> List<T>.take(request: PageRequest) = take(request.limit.coerceIn(1, MAX_PAGE_ITEMS))
 
     /** What comes after the page before. `null` for a cursor that this phone never sent. */
     private fun <T> List<T>.after(request: PageRequest, position: (T) -> Position): List<T>? {
-        val last = Position.parse(request.cursor ?: return this) ?: return null
+        val last = Position.parse(request.cursorOrNull ?: return this) ?: return null
         // By position, not by number: a new text comes first and moves all others.
         return filter { position(it) < last }
     }
@@ -274,6 +304,6 @@ class PhoneTexts(
         /** Sending one text changes the list several times in a row. */
         const val PAUSE_MILLIS = 500L
 
-        val BY_NAME = compareBy(String.CASE_INSENSITIVE_ORDER, Contact::name).thenBy { it.name }.thenBy { it.number }
+        val BY_NAME = compareBy(String.CASE_INSENSITIVE_ORDER, PhoneContact::getName).thenBy { it.name }.thenBy { it.number }
     }
 }

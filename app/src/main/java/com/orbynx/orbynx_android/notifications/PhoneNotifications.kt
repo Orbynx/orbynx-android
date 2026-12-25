@@ -1,13 +1,22 @@
 package com.orbynx.orbynx_android.notifications
 
-import com.orbynx.orbynx_android.communication.NotificationCommand
-import com.orbynx.orbynx_android.communication.NotificationImage
-import com.orbynx.orbynx_android.communication.NotificationResult
-import com.orbynx.orbynx_android.communication.NotificationResult.Failure
-import com.orbynx.orbynx_android.communication.NotificationSync
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhoneNotification
-import java.util.Base64
+import com.google.protobuf.UnsafeByteOperations
+import com.orbynx.orbynx_android.communication.NotificationLimits
+import com.orbynx.protocol.DismissNotifications
+import com.orbynx.protocol.NotificationImage
+import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.NotificationResult.Failure
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PeerMessage.ContentCase
+import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.PressNotification
+import com.orbynx.protocol.SnoozeNotification
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.notificationImage
+import com.orbynx.protocol.notificationResult
+import com.orbynx.protocol.notificationSync
+import com.orbynx.protocol.notificationsRemoved
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,7 +74,7 @@ class PhoneNotifications(
             active.values.map { it.notification }
                 .filterNot { it.isGroupSummary && it.group in groups }
                 .sortedByDescending { it.content.time }
-                .take(PhoneNotification.MAX_NOTIFICATIONS)
+                .take(NotificationLimits.MAX_NOTIFICATIONS)
                 .associateBy { it.content.id }
         }
     }
@@ -110,7 +119,7 @@ class PhoneNotifications(
         // Apps often post twice, the second time quietly. That must not hide the first.
         val alerts = old.notification.content.alerts && now - old.changedAt < QUIET_UPDATE_MILLIS
         val merged = if (!alerts || new.content.alerts) new else ActiveNotification(
-            new.key, new.content.copy(alerts = true), new.images, new.conversation, new.lockedActions, new.group, new.isGroupSummary,
+            new.key, new.content.copy { this.alerts = true }, new.images, new.conversation, new.lockedActions, new.group, new.isGroupSummary,
         )
         val earlier = old.earlier + (old.notification.content.revision to old.notification.conversation)
         return Held(merged, now, earlier.entries.toList().takeLast(MAX_EARLIER).associate { it.toPair() })
@@ -149,12 +158,16 @@ class PhoneNotifications(
             val now = state.value ?: continue
             if (known?.access != now.access) {
                 sent.clear()
-                emit(PeerMessage.NotificationsSynced(NotificationSync(now.access, now.visible.keys.toList())))
+                val sync = notificationSync {
+                    access = now.access
+                    ids += now.visible.keys
+                }
+                emit(peerMessage { notificationSync = sync })
             }
             val gone = sent.keys - now.visible.keys
             if (gone.isNotEmpty()) {
                 sent -= gone
-                emit(PeerMessage.NotificationsRemoved(gone.toList()))
+                emit(peerMessage { notificationsRemoved = notificationsRemoved { ids += gone } })
             }
             var wait: Long? = null
             for ((id, notification) in now.visible) {
@@ -165,7 +178,7 @@ class PhoneNotifications(
                     wait = minOf(wait ?: rest, rest)
                     continue
                 }
-                emit(PeerMessage.NotificationPosted(notification.content))
+                emit(peerMessage { notificationPosted = notification.content })
                 sent[id] = notification.content.revision to clock()
             }
             known = now
@@ -178,54 +191,71 @@ class PhoneNotifications(
     }
 
     /** Has an answer for every id. */
-    fun image(id: String): NotificationImage =
-        NotificationImage(id, state.value?.visible?.values?.firstNotNullOfOrNull { it.images[id] }?.let(Base64.getEncoder()::encodeToString))
-
-    /** Does what a Mac's user asked for. It always has an answer. */
-    fun perform(command: NotificationCommand): NotificationResult = NotificationResult(command.request, failure(command))
-
-    private fun failure(command: NotificationCommand): Failure? {
-        val now = state.value
-        val controls = controls.value
-        if (now?.access != true || controls == null || !isAllowed()) return Failure.NO_ACCESS
-        return when (command) {
-            is NotificationCommand.Clear -> {
-                val seen = command.ids.mapNotNull { now.visible[it] }
-                val keys = seen.filter { it.content.clearable }.mapTo(HashSet()) { it.key }
-                if (keys.isEmpty()) return if (seen.isEmpty()) Failure.GONE else Failure.FAILED
-                // Android leaves the summary of a group behind, and it would appear as a new notification.
-                val left = now.active.values.map { it.notification }.filter { !it.isGroupSummary && it.key !in keys }.map { it.group }
-                val summaries = now.active.values.map { it.notification }.filter { summary ->
-                    summary.isGroupSummary && summary.content.clearable && summary.group !in left && seen.any { it.group == summary.group }
-                }
-                controls.clear((keys + summaries.map { it.key }).toList())
-                null
-            }
-            is NotificationCommand.Snooze -> {
-                controls.snooze(now.visible[command.id]?.key ?: return Failure.GONE, command.minutes * 60_000L)
-                null
-            }
-            is NotificationCommand.Press -> press(command, now, controls)
+    fun image(id: String): NotificationImage {
+        val picture = state.value?.visible?.values?.firstNotNullOfOrNull { it.images[id] }
+        return notificationImage {
+            this.id = id
+            picture?.let { png = UnsafeByteOperations.unsafeWrap(it) }
         }
     }
 
-    private fun press(command: NotificationCommand.Press, now: State, controls: NotificationControls): Failure? {
-        val notification = now.visible[command.id] ?: return Failure.GONE
-        val actions = notification.content.actions
+    /**
+     * Does what a Mac's user asked for: `dismissNotifications`,
+     * `pressNotification` or `snoozeNotification`. It always has an answer.
+     */
+    fun perform(command: PeerMessage): NotificationResult = when (command.contentCase) {
+        ContentCase.DISMISS_NOTIFICATIONS -> command.dismissNotifications.let { result(it.request) { now, controls -> dismiss(it, now, controls) } }
+        ContentCase.PRESS_NOTIFICATION -> command.pressNotification.let { result(it.request) { now, controls -> press(it, now, controls) } }
+        ContentCase.SNOOZE_NOTIFICATION -> command.snoozeNotification.let { result(it.request) { now, controls -> snooze(it, now, controls) } }
+        else -> error("Not a command for the notifications")
+    }
+
+    /** [act] returns why it did not work. */
+    private fun result(request: Int, act: (State, NotificationControls) -> Failure?): NotificationResult {
+        val now = state.value
+        val controls = controls.value
+        val why = if (now?.access != true || controls == null || !isAllowed()) Failure.FAILURE_NO_ACCESS else act(now, controls)
+        return notificationResult {
+            this.request = request
+            why?.let { failure = it }
+        }
+    }
+
+    private fun dismiss(command: DismissNotifications, now: State, controls: NotificationControls): Failure? {
+        val seen = command.idsList.mapNotNull { now.visible[it] }
+        val keys = seen.filter { it.content.clearable }.mapTo(HashSet()) { it.key }
+        if (keys.isEmpty()) return if (seen.isEmpty()) Failure.FAILURE_GONE else Failure.FAILURE_FAILED
+        // Android leaves the summary of a group behind, and it would appear as a new notification.
+        val left = now.active.values.map { it.notification }.filter { !it.isGroupSummary && it.key !in keys }.map { it.group }
+        val summaries = now.active.values.map { it.notification }.filter { summary ->
+            summary.isGroupSummary && summary.content.clearable && summary.group !in left && seen.any { it.group == summary.group }
+        }
+        controls.clear((keys + summaries.map { it.key }).toList())
+        return null
+    }
+
+    private fun snooze(command: SnoozeNotification, now: State, controls: NotificationControls): Failure? {
+        controls.snooze(now.visible[command.id]?.key ?: return Failure.FAILURE_GONE, command.minutes * 60_000L)
+        return null
+    }
+
+    private fun press(command: PressNotification, now: State, controls: NotificationControls): Failure? {
+        val notification = now.visible[command.id] ?: return Failure.FAILURE_GONE
+        val actions = notification.content.actionsList
         val seen = actions.find { it.id == command.action }
         val action = when {
             command.revision == notification.content.revision -> seen
             // Never a button that the user didn't see. But chats go on while
             // someone types, and the reply still belongs to the same one.
-            command.text != null &&
+            command.hasText() &&
                 now.active.getValue(notification.key).earlier[command.revision] == notification.conversation ->
-                actions.find { it.kind == PhoneNotification.Action.Kind.REPLY }
+                actions.find { it.kind == PhoneNotification.Action.Kind.KIND_REPLY }
             else -> null
-        } ?: return Failure.CHANGED
-        if ((action.kind == PhoneNotification.Action.Kind.REPLY) != (command.text != null)) return Failure.FAILED
+        } ?: return Failure.FAILURE_CHANGED
+        if ((action.kind == PhoneNotification.Action.Kind.KIND_REPLY) != command.hasText()) return Failure.FAILURE_FAILED
         // Android asks for the unlock only in its own list of notifications, not here.
-        if (action.id in notification.lockedActions && controls.isPhoneLocked) return Failure.LOCKED
-        return if (controls.press(notification.key, action.id, command.text)) null else Failure.FAILED
+        if (action.id in notification.lockedActions && controls.isPhoneLocked) return Failure.FAILURE_LOCKED
+        return if (controls.press(notification.key, action.id, if (command.hasText()) command.text else null)) null else Failure.FAILURE_FAILED
     }
 
     private companion object {

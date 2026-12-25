@@ -1,17 +1,23 @@
 package com.orbynx.orbynx_android.files
 
-import com.orbynx.orbynx_android.communication.FileData
-import com.orbynx.orbynx_android.communication.FileDownloadFailure
-import com.orbynx.orbynx_android.communication.FileDownloadRequest
-import com.orbynx.orbynx_android.communication.FileEntry
-import com.orbynx.orbynx_android.communication.FileList
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
-import com.orbynx.orbynx_android.communication.FileListRequest
-import com.orbynx.orbynx_android.communication.FileStart
+import com.orbynx.orbynx_android.communication.FileLimits
+import com.orbynx.orbynx_android.communication.MAX_PAGE_ITEMS
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.fileDownloadFailure
+import com.orbynx.orbynx_android.communication.fileDownloadRequest
+import com.orbynx.orbynx_android.communication.fileEnded
+import com.orbynx.orbynx_android.communication.fileEntry
+import com.orbynx.orbynx_android.communication.fileList
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.fileListRequest
+import com.orbynx.orbynx_android.communication.fileStart
+import com.orbynx.orbynx_android.communication.page
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileEntry
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.peerMessage
 import java.io.File
 import java.nio.file.Files
 import kotlin.random.Random
@@ -19,6 +25,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -35,17 +42,17 @@ class PhoneFilesTest {
 
     @Before fun setUp() {
         root = temporary.newFolder("storage")
-        files = PhoneFiles(root, { isAllowed }) { if (it == "jpg") "image/jpeg" else null }
+        files = PhoneFiles(root, { isAllowed }) { TYPES[it] }
     }
 
     private fun list(path: String = "", limit: Int = 100, cursor: String? = null) =
-        files.list(FileListRequest(7, path, PageRequest(limit, cursor)))
+        files.list(fileListRequest(7, path, pageRequest(limit, cursor)))
 
     private fun page(path: String = "", limit: Int = 100, cursor: String? = null): Page<FileEntry> =
-        (list(path, limit, cursor) as PeerMessage.Files).list.also { assertEquals(7, it.id) }.page
+        list(path, limit, cursor).files.also { assertEquals(7, it.id) }.page
 
     private fun assertFails(reason: Reason, path: String, cursor: String? = null) =
-        assertEquals(path, PeerMessage.FilesFailed(FileListFailure(7, reason)), list(path, cursor = cursor))
+        assertEquals(path, peerMessage { filesFailed = fileListFailure(7, reason) }, list(path, cursor = cursor))
 
     private fun allPages(limit: Int): List<Page<FileEntry>> =
         generateSequence(page(limit = limit)) { last -> last.next?.let { page(limit = limit, cursor = it) } }.toList()
@@ -67,9 +74,9 @@ class PhoneFilesTest {
         File(root, "Trips").setLastModified(1_798_000_001_000)
         assertEquals(
             listOf(
-                FileEntry("Trips", FileEntry.Kind.FOLDER, 1_798_000_001, items = 1),
-                FileEntry("IMG.1.JPG", FileEntry.Kind.FILE, 1_798_000_000, 5, "image/jpeg"),
-                FileEntry("notes", FileEntry.Kind.FILE, 1_798_000_000, 0),
+                fileEntry("Trips", FileEntry.Kind.KIND_FOLDER, 1_798_000_001, items = 1),
+                fileEntry("IMG.1.JPG", FileEntry.Kind.KIND_FILE, 1_798_000_000, 5, "image/jpeg"),
+                fileEntry("notes", FileEntry.Kind.KIND_FILE, 1_798_000_000, 0),
             ),
             page().items,
         )
@@ -107,32 +114,32 @@ class PhoneFilesTest {
     }
 
     @Test fun theLimitIsKeptInBounds() {
-        repeat(PageRequest.MAX_LIMIT + 1) { File(root, "$it").writeText("") }
-        assertEquals(PageRequest.MAX_LIMIT, page(limit = Int.MAX_VALUE).items.size)
+        repeat(MAX_PAGE_ITEMS + 1) { File(root, "$it").writeText("") }
+        assertEquals(MAX_PAGE_ITEMS, page(limit = Int.MAX_VALUE).items.size)
         for (limit in listOf(0, -5)) assertEquals(1, page(limit = limit).items.size)
     }
 
-    /** The worst names: every byte takes six in JSON. With Noise's 16 bytes, each page must fit in one frame. */
+    /** The longest names, with a long type. With Noise's 16 bytes, each page must fit in one frame. */
     @Test fun everyPageFitsInAFrame() {
-        repeat(PageRequest.MAX_LIMIT) { File(root, "\u0001".repeat(250) + it).writeText("") }
-        val pages = allPages(PageRequest.MAX_LIMIT)
+        repeat(MAX_PAGE_ITEMS) { File(root, "é".repeat(123) + "$it.docx").writeText("") }
+        val pages = allPages(MAX_PAGE_ITEMS)
         assertTrue(pages.size > 1)
-        assertEquals(PageRequest.MAX_LIMIT, pages.flatMap { it.items }.toSet().size)
+        assertEquals(MAX_PAGE_ITEMS, pages.flatMap { it.items }.toSet().size)
         for (page in pages) {
-            val size = PeerMessage.Files(FileList(Int.MAX_VALUE, page)).encode().size
+            val size = peerMessage { files = fileList(Int.MAX_VALUE, page) }.serializedSize
             assertTrue("$size", size <= 65_535 - 16)
         }
     }
 
     @Test fun withoutAccessNothingIsRead() {
         isAllowed = false
-        assertFails(Reason.NO_ACCESS, "")
-        assertFails(Reason.NO_ACCESS, "missing")
+        assertFails(Reason.REASON_NO_ACCESS, "")
+        assertFails(Reason.REASON_NO_ACCESS, "missing")
     }
 
     @Test fun missingFoldersAndFilesAreNotFound() {
         File(root, "file").writeText("x")
-        for (path in listOf("missing", "missing/folder", "file", "file/x")) assertFails(Reason.NOT_FOUND, path)
+        for (path in listOf("missing", "missing/folder", "file", "file/x")) assertFails(Reason.REASON_NOT_FOUND, path)
     }
 
     /** The app's private files, such as the identity key, are outside of the shared storage. */
@@ -144,10 +151,10 @@ class PhoneFilesTest {
             "..", "../storage-2", "in/../../storage-2", ".", "in/.", "./in", "/", "/in", "in/", "in//x",
             outside.path, "in\u0000", "\u0000",
         )
-        for (path in paths) assertFails(Reason.NOT_FOUND, path)
+        for (path in paths) assertFails(Reason.REASON_NOT_FOUND, path)
 
         Files.createSymbolicLink(File(root, "link").toPath(), outside.toPath())
-        assertFails(Reason.NOT_FOUND, "link")
+        assertFails(Reason.REASON_NOT_FOUND, "link")
     }
 
     @Test fun aFolderThatCannotBeReadIsNotEmpty() {
@@ -155,35 +162,35 @@ class PhoneFilesTest {
         assumeTrue(locked.setReadable(false))
         try {
             assumeTrue("not root", locked.list() == null)
-            assertFails(Reason.UNREADABLE, "locked")
-            assertNull(page().items.single().items)
+            assertFails(Reason.REASON_UNREADABLE, "locked")
+            assertFalse(page().items.single().hasItems())
         } finally {
             locked.setReadable(true)
         }
     }
 
     @Test fun aCursorThatThisPhoneNeverSentIsRefused() {
-        for (cursor in listOf("", "x", "5")) assertFails(Reason.UNREADABLE, "", cursor)
+        for (cursor in listOf("", "x", "5")) assertFails(Reason.REASON_UNREADABLE, "", cursor)
     }
 
     // Reading a file
 
-    private fun read(path: String, offset: Long = 0) = runBlocking { files.read(FileDownloadRequest(9, path, offset)).toList() }
+    private fun read(path: String, offset: Long = 0) = runBlocking { files.read(fileDownloadRequest(9, path, offset)).toList() }
 
-    private fun failure(reason: FileDownloadFailure.Reason) = PeerMessage.DownloadFailed(FileDownloadFailure(9, reason))
+    private fun failure(reason: FileDownloadFailure.Reason) = peerMessage { downloadFailed = fileDownloadFailure(9, reason) }
 
     private fun content(answer: List<PeerMessage>) =
-        answer.filterIsInstance<PeerMessage.Data>().fold(byteArrayOf()) { all, part -> all + part.data.bytes }
+        answer.filter { it.hasFileData() }.fold(byteArrayOf()) { all, part -> all + part.fileData.content.toByteArray() }
 
     /** Sizes around the length of a chunk, which is not a power of two. */
     @Test fun aFileArrivesWhole() {
-        for (size in listOf(0, 1, FileData.CHUNK_LENGTH - 1, FileData.CHUNK_LENGTH, FileData.CHUNK_LENGTH + 1, 500_000)) {
+        for (size in listOf(0, 1, FileLimits.CHUNK_LENGTH - 1, FileLimits.CHUNK_LENGTH, FileLimits.CHUNK_LENGTH + 1, 500_000)) {
             val bytes = Random(size).nextBytes(size)
             File(root, "a b.bin").apply { writeBytes(bytes); setLastModified(1_798_000_000_999) }
             val answer = read("a b.bin")
-            assertEquals(PeerMessage.Start(FileStart(9, size.toLong(), 1_798_000_000)), answer.first())
-            assertEquals(PeerMessage.End(9), answer.last())
-            assertEquals((size + FileData.CHUNK_LENGTH - 1) / FileData.CHUNK_LENGTH, answer.size - 2)
+            assertEquals(peerMessage { fileStart = fileStart(9, size.toLong(), 1_798_000_000) }, answer.first())
+            assertEquals(fileEnded(9), answer.last())
+            assertEquals((size + FileLimits.CHUNK_LENGTH - 1) / FileLimits.CHUNK_LENGTH, answer.size - 2)
             assertTrue("$size", bytes.contentEquals(content(answer)))
         }
     }
@@ -194,11 +201,11 @@ class PhoneFilesTest {
         File(root, "in/file").writeBytes(bytes)
         for (offset in listOf(1, 61_440, 199_999, 200_000)) {
             val answer = read("in/file", offset.toLong())
-            assertEquals("the size is that of the whole file", 200_000, (answer.first() as PeerMessage.Start).start.size)
+            assertEquals("the size is that of the whole file", 200_000, answer.first().fileStart.size)
             assertTrue("$offset", bytes.copyOfRange(offset, bytes.size).contentEquals(content(answer)))
         }
         for (offset in listOf(200_001L, -1, Long.MAX_VALUE, Long.MIN_VALUE)) {
-            assertEquals(listOf(failure(FileDownloadFailure.Reason.CHANGED)), read("in/file", offset))
+            assertEquals(listOf(failure(FileDownloadFailure.Reason.REASON_CHANGED)), read("in/file", offset))
         }
     }
 
@@ -212,13 +219,13 @@ class PhoneFilesTest {
             "../storage-2/secret", "in/../../storage-2/secret", File(outside, "secret").path, "link", "folder/secret",
             "missing", "in", "", "in/", "in\u0000",
         )
-        for (path in paths) assertEquals(path, listOf(failure(FileDownloadFailure.Reason.NOT_FOUND)), read(path))
+        for (path in paths) assertEquals(path, listOf(failure(FileDownloadFailure.Reason.REASON_NOT_FOUND)), read(path))
     }
 
     @Test fun withoutAccessNoFileIsRead() {
         File(root, "file").writeText("x")
         isAllowed = false
-        assertEquals(listOf(failure(FileDownloadFailure.Reason.NO_ACCESS)), read("file"))
+        assertEquals(listOf(failure(FileDownloadFailure.Reason.REASON_NO_ACCESS)), read("file"))
     }
 
     /** A Mac must never keep a file that is half old and half new. */
@@ -230,19 +237,23 @@ class PhoneFilesTest {
             val file = File(root, "file").apply { writeBytes(ByteArray(3_000_000)) }
             var isFirst = true
             val answer = runBlocking {
-                files.read(FileDownloadRequest(9, "file")).onEach {
+                files.read(fileDownloadRequest(9, "file")).onEach {
                     if (isFirst) change(file)
                     isFirst = false
                 }.toList()
             }
-            assertEquals(failure(FileDownloadFailure.Reason.CHANGED), answer.last())
-            assertTrue(PeerMessage.End(9) !in answer)
+            assertEquals(failure(FileDownloadFailure.Reason.REASON_CHANGED), answer.last())
+            assertTrue(fileEnded(9) !in answer)
         }
     }
 
     @Test fun aFileThatCannotBeReadSaysSo() {
         val file = File(root, "locked").apply { writeText("x") }
         assumeTrue(file.setReadable(false) && !file.canRead())
-        assertEquals(listOf(failure(FileDownloadFailure.Reason.UNREADABLE)), read("locked"))
+        assertEquals(listOf(failure(FileDownloadFailure.Reason.REASON_UNREADABLE)), read("locked"))
+    }
+
+    private companion object {
+        val TYPES = mapOf("jpg" to "image/jpeg", "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     }
 }

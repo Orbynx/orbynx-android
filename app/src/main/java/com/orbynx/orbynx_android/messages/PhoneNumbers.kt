@@ -1,6 +1,6 @@
 package com.orbynx.orbynx_android.messages
 
-import com.orbynx.orbynx_android.communication.Contact
+import com.orbynx.protocol.PhoneContact
 
 /** Compares phone numbers, which are written in many ways: `+91 98765 43210` and `098765 43210` are the same. */
 internal object PhoneNumbers {
@@ -31,7 +31,7 @@ internal object PhoneNumbers {
 }
 
 /** Finds the name for a number. */
-internal class ContactNames(contacts: List<Contact>) {
+internal class ContactNames(contacts: List<PhoneContact>) {
     private val byNumber = contacts.associate { it.number.filterNot(Char::isWhitespace) to it.name }
     private val byKey = contacts.associate { PhoneNumbers.key(it.number) to it.name }
 

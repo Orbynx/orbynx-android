@@ -1,20 +1,25 @@
 package com.orbynx.orbynx_android.photos
 
-import com.orbynx.orbynx_android.communication.AlbumList
-import com.orbynx.orbynx_android.communication.AlbumListRequest
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.google.protobuf.UnsafeByteOperations
+import com.orbynx.orbynx_android.communication.MAX_CONTENT_BYTES
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.Photo
-import com.orbynx.orbynx_android.communication.PhotoAlbum
-import com.orbynx.orbynx_android.communication.PhotoList
-import com.orbynx.orbynx_android.communication.PhotoListRequest
-import com.orbynx.orbynx_android.communication.Thumbnail
-import com.orbynx.orbynx_android.communication.ThumbnailRequest
-import com.orbynx.orbynx_android.communication.encodedSize
+import com.orbynx.orbynx_android.communication.albumsMessage
+import com.orbynx.orbynx_android.communication.cursorOrNull
 import com.orbynx.orbynx_android.communication.firstPage
+import com.orbynx.orbynx_android.communication.isValid
+import com.orbynx.orbynx_android.communication.listFailed
+import com.orbynx.orbynx_android.communication.photosMessage
+import com.orbynx.protocol.AlbumListRequest
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.PageRequest
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.Photo
+import com.orbynx.protocol.PhotoAlbum
+import com.orbynx.protocol.PhotoListRequest
+import com.orbynx.protocol.Thumbnail
+import com.orbynx.protocol.ThumbnailRequest
+import com.orbynx.protocol.photoAlbum
+import com.orbynx.protocol.thumbnail
 
 /** A photo, and what Macs are not told about it. */
 data class StoredPhoto(val photo: Photo, val isFavorite: Boolean = false)
@@ -34,31 +39,34 @@ class PhonePhotos(
     /** A JPEG for [Photo.id], or `null` if there is none. */
     private val makeThumbnail: (id: String) -> ByteArray?,
 ) {
-    /** Blocking. Always has an answer: [PeerMessage.Photos] or [PeerMessage.FilesFailed]. */
+    /** Blocking. Always has an answer: `photos` or `filesFailed`. */
     fun list(request: PhotoListRequest): PeerMessage = answer(request.id) { stored ->
-        page(photos(stored, request.album?.let(::AlbumKey) ?: AlbumKey.RECENTS), request.page)
-            ?.let { PeerMessage.Photos(PhotoList(request.id, it)) }
+        page(photos(stored, if (request.hasAlbum()) AlbumKey(request.album) else AlbumKey.RECENTS), request.page)
+            ?.let { photosMessage(request.id, it) }
     }
 
-    /** Blocking. Always has an answer: [PeerMessage.Albums] or [PeerMessage.FilesFailed]. */
+    /** Blocking. Always has an answer: `albums` or `filesFailed`. */
     fun albums(request: AlbumListRequest): PeerMessage = answer(request.id) { stored ->
         val albums = albums(stored)
-        val after = request.page.cursor?.let(::AlbumKey)
+        val after = request.page.cursorOrNull?.let(::AlbumKey)
         val rest = if (after == null) albums else albums.filter { AlbumKey(it.id) > after }
-        PeerMessage.Albums(AlbumList(request.id, firstPage(rest, request.page, albums.size, PhotoAlbum::encodedSize, { it.id }) { it }))
+        albumsMessage(request.id, firstPage(rest, request.page, albums.size, { it.id }) { it })
     }
 
     /** Blocking. Always has an answer, which can be empty. */
     fun thumbnail(request: ThumbnailRequest): Thumbnail {
-        val jpeg = if (isAllowed()) makeThumbnail(request.photo) else null
-        return Thumbnail(request.id, jpeg?.takeIf { it.size <= Thumbnail.MAX_BYTES } ?: ByteArray(0))
+        val picture = if (isAllowed()) makeThumbnail(request.photo) else null
+        return thumbnail {
+            id = request.id
+            picture?.takeIf { it.size <= MAX_CONTENT_BYTES }?.let { jpeg = UnsafeByteOperations.unsafeWrap(it) }
+        }
     }
 
     /** `null` from [make] means that it can't be read. */
     private fun answer(id: Int, make: (List<StoredPhoto>) -> PeerMessage?): PeerMessage {
-        if (!isAllowed()) return PeerMessage.FilesFailed(FileListFailure(id, Reason.NO_ACCESS))
+        if (!isAllowed()) return listFailed(id, Reason.REASON_NO_ACCESS)
         // One strange photo must not end the session.
-        return all()?.filter { it.photo.isValid }?.let(make) ?: PeerMessage.FilesFailed(FileListFailure(id, Reason.UNREADABLE))
+        return all()?.filter { it.photo.isValid }?.let(make) ?: listFailed(id, Reason.REASON_UNREADABLE)
     }
 
     private fun photos(stored: List<StoredPhoto>, album: AlbumKey): List<Photo> = when (album) {
@@ -72,16 +80,22 @@ class PhonePhotos(
         val folders = stored.groupBy({ AlbumKey.of(it.photo.path) }, { it.photo })
         val collections = listOf(AlbumKey.RECENTS, AlbumKey.FAVORITES).associateWith { photos(stored, it) }
         return (folders + collections).toSortedMap().map { (key, photos) ->
-            PhotoAlbum(key.id, key.name, key.kind, photos.size, photos.minByOrNull { it.position })
+            photoAlbum {
+                id = key.id
+                name = key.name
+                kind = key.kind
+                count = photos.size
+                photos.minByOrNull { it.position }?.let { cover = it }
+            }
         }
     }
 
     private fun page(all: List<Photo>, request: PageRequest): Page<Photo>? {
-        val after = request.cursor?.let { Position.parse(it) ?: return null }
+        val after = request.cursorOrNull?.let { Position.parse(it) ?: return null }
         val photos = all.sortedBy { it.position }
         // By position, not by number: a new photo comes first and moves all others.
         val rest = if (after == null) photos else photos.filter { it.position > after }
-        return firstPage(rest, request, photos.size, Photo::encodedSize, { it.position.toString() }) { it }
+        return firstPage(rest, request, photos.size, { it.position.toString() }) { it }
     }
 
     /** Where a photo belongs. Written as text, it is the cursor of a page. */

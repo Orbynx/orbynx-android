@@ -1,363 +1,305 @@
 package com.orbynx.orbynx_android.communication
 
-import com.orbynx.orbynx_android.communication.BatteryStatus.Source
-import com.orbynx.orbynx_android.communication.BatteryStatus.State
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.orbynx.protocol.BatteryStatus
+import com.orbynx.protocol.BatteryStatus.Source
+import com.orbynx.protocol.BatteryStatus.State
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileEntry
+import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.PairReject
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.PhotoAlbum
+import com.orbynx.protocol.ScreenTime
+import com.orbynx.protocol.ScreenTimeKt
+import com.orbynx.protocol.SendTextResult
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.TextMessage
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.peerMessage
+import com.orbynx.protocol.phoneNotification
+import com.orbynx.protocol.screenTime
+import com.orbynx.protocol.textsChange
 import java.util.UUID
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The same vectors and malformed cases as the Mac's `PeerMessageTests`. */
+/** The bytes are a shared contract with the Mac, which tests the same ones in `PeerMessageTests`. */
 class PeerMessageTest {
-    private fun bytes(type: Int, body: String) = byteArrayOf(type.toByte()) + body.toByteArray()
+    private val vectors = PeerMessageVectors.HEX.trim().lines().map { it.trim().split(" ") }.associate { (name, hex) -> name to hex.hexToByteArray() }
 
-    private fun assertRefused(data: ByteArray) {
-        assertThrows(data.toHexString(), SecureChannelError.UnexpectedMessage::class.java) { PeerMessage.decode(data) }
+    private fun assertRefused(hex: String) {
+        assertThrows(hex, SecureChannelError.UnexpectedMessage::class.java) { decodePeerMessage(hex.hexToByteArray()) }
+    }
+
+    @Test fun everyVectorHasAMessage() {
+        assertEquals(vectors.keys.sorted(), MESSAGES.keys.sorted())
+        // One for each field of the message, so none is forgotten.
+        val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
+        assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
+        assertEquals(47, all.size)
     }
 
     @Test fun matchesTheContract() {
-        for ((message, type, body) in VECTORS) {
-            assertEquals(message, PeerMessage.decode(bytes(type, body)))
-
-            val encoded = message.encode()
-            assertEquals(type.toByte(), encoded[0])
-            // JSON objects have no key order, so compare the parsed bodies.
-            val sent = encoded.decodeToString(startIndex = 1)
-            if (body.isEmpty()) assertEquals("", sent)
-            else assertEquals(Json.parseToJsonElement(body), Json.parseToJsonElement(sent))
+        for ((name, bytes) in vectors) {
+            val message = MESSAGES.getValue(name)
+            assertEquals(name, bytes.toHexString(), message.toByteArray().toHexString())
+            assertEquals(name, message, decodePeerMessage(bytes))
         }
     }
+
+    // From another version
 
     @Test fun ignoresUnknownFields() {
-        assertEquals(PeerMessage.PairReject(RejectReason.EXPIRED), PeerMessage.decode(bytes(6, """{"reason":"expired","later":{"a":[1]}}""")))
-    }
-
-    @Test fun readsAnUnknownReasonAsRefused() {
-        for (reason in listOf("new-reason", "DECLINED", "")) {
-            assertEquals(PeerMessage.PairReject(RejectReason.REFUSED), PeerMessage.decode(bytes(6, """{"reason":"$reason"}""")))
-        }
-    }
-
-    @Test fun keepsTextThatNeedsEscaping() {
-        val device = PHONE.copy(name = "Ana’s \"phone\" \\ 📱\n")
-        assertEquals(PeerMessage.PairDetails(device), PeerMessage.decode(PeerMessage.PairDetails(device).encode()))
-    }
-
-    /** The largest week the phone can send still fits in one frame, with Noise's 16 bytes. */
-    @Test fun aFullWeekOfScreenTimeFitsInAFrame() {
-        val app = ScreenTime.App("p".repeat(223), "\uD83D\uDCF1".repeat(ScreenTime.MAX_NAME_LENGTH), 86_400)
-        val day = ScreenTime.Day("2026-12-23", 86_400, List(24) { 3_600 }, List(ScreenTime.MAX_APPS) { app })
-        val message = PeerMessage.ScreenTimeReport(ScreenTime(true, List(ScreenTime.DAYS) { day }))
-        assertTrue(message.encode().size <= 65_535 - 16)
-    }
-
-    @Test fun theBytesOfAFileMatchTheContract() {
-        val message = PeerMessage.Data(FileData(0x01020305, "hello".toByteArray()))
-        val golden = "1c0102030568656c6c6f"
-        assertEquals(golden, message.encode().toHexString())
-        assertEquals(message, PeerMessage.decode(golden.hexToByteArray()))
-        val largest = PeerMessage.Data(FileData(Int.MAX_VALUE, ByteArray(FileData.CHUNK_LENGTH) { it.toByte() }))
-        assertEquals(largest, PeerMessage.decode(largest.encode()))
-        assertTrue(largest.encode().size <= 65_535 - 16)
-    }
-
-    @Test fun theBytesOfAThumbnailMatchTheContract() {
-        val message = PeerMessage.Preview(Thumbnail(0x01020305, "hello".toByteArray()))
-        val golden = "2c0102030568656c6c6f"
-        assertEquals(golden, message.encode().toHexString())
-        assertEquals(message, PeerMessage.decode(golden.hexToByteArray()))
-        assertEquals("no thumbnail", PeerMessage.Preview(Thumbnail(1, ByteArray(0))), PeerMessage.decode("2c00000001".hexToByteArray()))
-        assertTrue(PeerMessage.Preview(Thumbnail(1, ByteArray(Thumbnail.MAX_BYTES))).encode().size <= 65_535 - 16)
-    }
-
-    /** The largest list and the largest picture still fit in one frame. */
-    @Test fun theLargestNotificationMessagesFitInAFrame() {
-        val ids = List(PhoneNotification.MAX_NOTIFICATIONS) { "a".repeat(PhoneNotification.ID_LENGTH) }
-        val png = java.util.Base64.getEncoder().encodeToString(ByteArray(NotificationImage.MAX_BYTES))
-        for (message in listOf(PeerMessage.NotificationsSynced(NotificationSync(true, ids)), PeerMessage.Image(NotificationImage(ids[0], png)))) {
-            assertTrue(message.encode().size <= 65_535 - 16)
-        }
-    }
-
-    @Test fun commandsOutsideTheContractAreInvalid() {
-        assertTrue(NotificationCommand.Clear(1, List(200) { CHAT_ID }).isValid)
-        assertTrue(NotificationCommand.Press(1, CHAT_ID, "", 0, "😀".repeat(4_000)).isValid)
-        assertTrue(NotificationCommand.Snooze(1, CHAT_ID, 1_440).isValid)
-        for (command in listOf(
-            NotificationCommand.Clear(1, emptyList()), NotificationCommand.Clear(1, List(201) { CHAT_ID }),
-            NotificationCommand.Clear(1, listOf(CHAT_ID.uppercase())), NotificationCommand.Clear(1, listOf("a")),
-            NotificationCommand.Press(1, "", "", 0), NotificationCommand.Press(1, CHAT_ID, "", 0, " \n"),
-            NotificationCommand.Press(1, CHAT_ID, "", 0, "a".repeat(4_001)),
-            NotificationCommand.Snooze(1, CHAT_ID, 0), NotificationCommand.Snooze(1, CHAT_ID, 1_441),
-        )) {
-            assertFalse("$command", command.isValid)
-        }
+        // `reason: 2`, then a field 15 that this version doesn't have.
+        assertEquals(PairReject.Reason.REASON_EXPIRED, decodePeerMessage("320408027801".hexToByteArray()).pairReject.reason)
     }
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x39 to "", 0xFF to "", // unknown types
-            0x01 to "", 0x01 to "{}", 0x01 to "not json",
-            0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
-            0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
-            0x01 to """{"sid":"1-1-1-1-1","device":$PHONE_JSON}""", // `UUID.fromString` accepts it
-            0x02 to """{"id":"phone-1"}""",
-            0x02 to """{"id":1,"name":"a","model":"b","os":"c","kind":"phone"}""",
-            0x02 to """{"id":null,"name":"a","model":"b","os":"c","kind":"phone"}""",
-            0x02 to "$PHONE_JSON{}",
-            0x06 to "", 0x06 to "{}",
-            0x10 to "", 0x10 to """{"id":"phone-1"}""",
-            0x14 to "", 0x14 to "{}", 0x14 to """{"topics":"battery"}""",
-            0x15 to "", 0x15 to """{"level":82}""", 0x15 to """{"level":"full","state":"full"}""",
-            0x16 to "", 0x16 to """{"access":true}""", 0x16 to """{"access":true,"days":[{"date":"2026-12-23"}]}""",
-            0x17 to "", 0x17 to """{"id":1,"path":""}""", 0x17 to """{"id":1,"path":"","page":{"cursor":"a"}}""",
-            0x17 to """{"id":"1","path":null,"page":{"limit":1}}""",
-            0x18 to "", 0x18 to """{"id":1}""", 0x18 to """{"id":1,"page":{"items":[]}}""",
-            0x18 to """{"id":1,"page":{"items":[{"name":"a","kind":"link","modified":1}],"total":1}}""",
-            0x19 to "", 0x19 to """{"id":1}""",
-            0x1A to "", 0x1A to """{"id":1}""", 0x1A to """{"id":1,"path":"a","offset":"x"}""",
-            0x1B to "", 0x1B to """{"id":1,"size":5}""",
-            0x1C to "", 0x1C to "\u0000\u0000\u0000", 0x1C to "\u0000\u0000\u0000\u0001", // no bytes
-            0x1D to "", 0x1D to "{}",
-            0x1E to "", 0x1E to """{"id":1}""",
-            0x1F to "", 0x1F to """{"id":null}""",
-            0x20 to "",
-            0x20 to """{"access":true}""",
-            0x21 to "",
-            0x21 to """{"id":"a"}""",
-            0x21 to """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":"Mail"},"text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}""",
-            0x21 to """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":null},"title":"Invoice","text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}""",
-            0x22 to "",
-            0x22 to """{}""",
-            0x23 to "",
-            0x23 to """{"request":1}""",
-            0x24 to "",
-            0x24 to """{"request":1,"id":"a","revision":"b"}""",
-            0x25 to "",
-            0x25 to """{"request":1,"id":"a","minutes":"x"}""",
-            0x26 to "",
-            0x26 to """{}""",
-            0x27 to "",
-            0x27 to """{}""",
-            0x28 to "",
-            0x28 to """{}""",
-            0x29 to "",
-            0x29 to """{"id":1}""",
-            0x2A to "",
-            0x2A to """{"id":1,"page":{"items":[{"id":"1","path":"a.jpg"}],"total":1}}""",
-            0x2B to "",
-            0x2B to """{"id":1}""",
-            0x2C to "", 0x2C to "\u0000\u0000\u0001", // no whole id
-            0x2D to """{"id":1}""", 0x2E to """{"id":1,"page":{"items":[{"id":"a","name":"a","count":1}],"total":1}}""", // an album without its kind
-            0x2F to """{"id":1}""", 0x30 to """{"id":1,"page":{"items":[{"id":"1","recipients":[],"unread":0,"canReply":true}],"total":1}}""",
-            0x31 to """{"id":1,"page":{"limit":1}}""", 0x32 to """{"id":1,"page":{"items":[{"id":"1","text":"a","time":1}],"total":1}}""",
-            0x33 to "", 0x34 to """{"id":1,"page":{"items":[{"name":"a"}],"total":1}}""",
-            0x35 to """{"request":1,"text":"a"}""", 0x36 to "{}", 0x37 to "{}", 0x38 to """{"conversation":"3"}""",
+            "", // empty
+            "7a00", "ca0300", // fields 15 and 57, which don't exist
+            "0a", "0a05", "0a0208", // cut off
+            "820103" + "0a01ff", // a name that is not UTF-8
+            // Messages of an older app: a type byte and JSON, or a type byte and bytes.
+            "01", "11", "13", "067b7d", "107b226964223a2270686f6e652d31227d", "177b226964223a317d", "1c0102030568656c6c6f",
+            "0801", // `pair_request` as a number
         )
-        for ((type, body) in malformed) assertRefused(bytes(type, body))
-        assertRefused(byteArrayOf())
-        // Not UTF-8.
-        assertRefused(bytes(6, """{"reason":"""") + 0xC3.toByte() + """"}""".toByteArray())
+        for (hex in malformed) assertRefused(hex)
+    }
+
+    /** Java's text can have half a character, which is not valid UTF-8. The Mac would end the session for it. */
+    @Test fun halfACharacterIsReplaced() {
+        val message = peerMessage { filesFailed = fileListFailure(1, FileListFailure.Reason.REASON_NOT_FOUND) }
+        assertEquals(message, decodePeerMessage(message.toByteArray()))
+        val broken = peerMessage { files = fileList(1, Page(listOf(FOLDER.copy { name = "a\uD83Db" }), total = 1)) }
+        assertEquals("a?b", decodePeerMessage(broken.toByteArray()).files.itemsList.single().name)
+    }
+
+    // Sizes. Noise adds 16 bytes.
+
+    private fun assertFits(message: PeerMessage) = assertTrue("${message.contentCase}: ${message.serializedSize}", message.serializedSize <= 65_535 - 16)
+
+    @Test fun theLargestPartsFitInAFrame() {
+        assertTrue(FileLimits.CHUNK_LENGTH <= MAX_CONTENT_BYTES)
+        // The Mac counts its requests from 1.
+        assertFits(peerMessage { fileData = fileData(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
+        assertFits(peerMessage { thumbnail = thumbnail(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
+    }
+
+    /** The largest week the phone can send. */
+    @Test fun aFullWeekOfScreenTimeFitsInAFrame() {
+        val app = screenTimeApp("p".repeat(255), "\uD83D\uDCF1".repeat(ScreenTimeLimits.MAX_NAME_LENGTH), 86_400)
+        val day = DAY.copy {
+            seconds = 90_000
+            hours.clear()
+            hours += List(24) { 7_200 }
+            apps.clear()
+            apps += List(ScreenTimeLimits.MAX_APPS) { app }
+        }
+        assertFits(peerMessage { screenTime = screenTime { access = true; days += List(ScreenTimeLimits.DAYS) { day } } })
+    }
+
+    @Test fun theLargestNotificationMessagesFitInAFrame() {
+        val ids = List(NotificationLimits.MAX_NOTIFICATIONS) { "a".repeat(NotificationLimits.ID_LENGTH) }
+        assertFits(peerMessage { notificationSync = notificationSync(true, ids) })
+        assertFits(peerMessage { image = notificationImage(ids[0], ByteArray(NotificationLimits.MAX_IMAGE_BYTES)) })
+    }
+
+    // Input from a Mac
+
+    @Test fun commandsOutsideTheContractAreInvalid() {
+        assertTrue(dismissNotifications(1, List(200) { CHAT_ID }).isValid)
+        assertTrue(pressNotification(1, CHAT_ID, "", 0, "😀".repeat(4_000)).isValid)
+        assertTrue(snoozeNotification(1, CHAT_ID, 1_440).isValid)
+        for (ids in listOf(emptyList(), List(201) { CHAT_ID }, listOf(CHAT_ID.uppercase()), listOf("a"))) {
+            assertFalse("$ids", dismissNotifications(1, ids).isValid)
+        }
+        for (press in listOf(
+            pressNotification(1, "", "", 0), pressNotification(1, CHAT_ID, "", 0, ""), pressNotification(1, CHAT_ID, "", 0, " \n"),
+            pressNotification(1, CHAT_ID, "", 0, "a".repeat(4_001)),
+        )) assertFalse(press.isValid)
+        for (minutes in listOf(0, -1, 1_441)) assertFalse("$minutes", snoozeNotification(1, CHAT_ID, minutes).isValid)
+        assertTrue(markReadRequest("3", "42").isValid)
+        for ((conversation, text) in listOf("" to "42", "3" to "", "3" to "é".repeat(33))) assertFalse(markReadRequest(conversation, text).isValid)
     }
 
     companion object {
-        private val PHONE = DeviceDescription("phone-1", "Pixel 9", "Google Pixel 9", "Android 17", "phone")
-        private const val PHONE_JSON =
-            """{"id":"phone-1","name":"Pixel 9","model":"Google Pixel 9","os":"Android 17","kind":"phone"}"""
-        private const val SESSION_ID = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b"
-
-        private val DAY = ScreenTime.Day(
-            "2026-12-23", 5400, List(24) { if (it == 9) 3600 else if (it == 10) 1800 else 0 },
-            listOf(ScreenTime.App("com.example.reader", "Reader", 4000), ScreenTime.App("com.example.maps", "Maps", 1400)),
-        )
-        private const val DAY_JSON =
-            """{"date":"2026-12-23","seconds":5400,"hours":[0,0,0,0,0,0,0,0,0,3600,1800,0,0,0,0,0,0,0,0,0,0,0,0,0],"apps":[{"id":"com.example.reader","name":"Reader","seconds":4000},{"id":"com.example.maps","name":"Maps","seconds":1400}]}"""
-
-        private val FOLDER = FileEntry("Trips", FileEntry.Kind.FOLDER, 1_798_000_000, items = 12)
-        private val PHOTO = FileEntry("IMG_2.jpg", FileEntry.Kind.FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
+        private val PHONE = deviceDescription("phone-1", "Pixel 9", "Google Pixel 9", "Android 17", DeviceDescription.Kind.KIND_PHONE)
+        private val DAY = ScreenTimeKt.day {
+            date = "2026-12-23"
+            seconds = 5400
+            hours += List(24) { if (it == 9) 3600 else if (it == 10) 1800 else 0 }
+            apps += screenTimeApp("com.example.reader", "Reader", 4000)
+            apps += screenTimeApp("com.example.maps", "Maps", 1400)
+        }
+        private val FOLDER = fileEntry("Trips", FileEntry.Kind.KIND_FOLDER, 1_798_000_000, items = 12)
+        private val PHOTO = fileEntry("IMG_2.jpg", FileEntry.Kind.KIND_FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
+        private val SMALL_PHOTO = photo("7", "Pictures/a.webp", 1_798_000_000, 9)
 
         private const val CHAT_ID = "00112233445566778899aabbccddeeff"
         private const val MAIL_ID = "ffeeddccbbaa99887766554433221100"
-        private val CHAT = PhoneNotification(
-            CHAT_ID, "0123456789abcdef", PhoneNotification.App("com.example.chat", "Chat", "1".repeat(32)), "Maya", "See you at 7?", "2".repeat(32),
-            listOf(
-                PhoneNotification.Message("Maya", "See you at 7? 👩‍💻", 1_798_100_000, mine = false),
-                PhoneNotification.Message(null, "Yes", 1_798_100_060, mine = true),
-            ),
-            1_798_100_060, alerts = true, clearable = true,
-            listOf(
-                PhoneNotification.Action(0, "Reply", PhoneNotification.Action.Kind.REPLY, listOf("Yes", "On my way")),
-                PhoneNotification.Action(2, "Mark as read", PhoneNotification.Action.Kind.BUTTON),
-            ),
-        )
-        private const val CHAT_JSON =
-            """{"id":"00112233445566778899aabbccddeeff","revision":"0123456789abcdef","app":{"id":"com.example.chat","name":"Chat","icon":"11111111111111111111111111111111"},"title":"Maya","text":"See you at 7?","avatar":"22222222222222222222222222222222","messages":[{"sender":"Maya","text":"See you at 7? 👩‍💻","time":1798100000,"mine":false},{"text":"Yes","time":1798100060,"mine":true}],"time":1798100060,"alerts":true,"clearable":true,"actions":[{"id":0,"title":"Reply","kind":"reply","choices":["Yes","On my way"]},{"id":2,"title":"Mark as read","kind":"button"}]}"""
-        private val MAIL = PhoneNotification(
-            MAIL_ID, "fedcba9876543210", PhoneNotification.App("com.example.mail", "Mail"), "Invoice", "", null, emptyList(),
-            1_798_100_001, alerts = false, clearable = false, emptyList(),
-        )
-        private const val MAIL_JSON =
-            """{"id":"ffeeddccbbaa99887766554433221100","revision":"fedcba9876543210","app":{"id":"com.example.mail","name":"Mail"},"title":"Invoice","text":"","messages":[],"time":1798100001,"alerts":false,"clearable":false,"actions":[]}"""
+        private const val REVISION = "0123456789abcdef"
+        private val ICON = "1".repeat(32)
+        val CHAT = phoneNotification {
+            id = CHAT_ID
+            revision = REVISION
+            app = notificationApp("com.example.chat", "Chat", ICON)
+            title = "Maya"
+            text = "See you at 7?"
+            avatar = "2".repeat(32)
+            messages += chatMessage("Maya", "See you at 7? 👩‍💻", 1_798_100_000, mine = false)
+            messages += chatMessage(null, "Yes", 1_798_100_060, mine = true)
+            time = 1_798_100_060
+            alerts = true
+            clearable = true
+            actions += notificationAction(0, "Reply", PhoneNotification.Action.Kind.KIND_REPLY, listOf("Yes", "On my way"))
+            actions += notificationAction(2, "Mark as read", PhoneNotification.Action.Kind.KIND_BUTTON)
+        }
+        private val MAIL = phoneNotification {
+            id = MAIL_ID
+            revision = "fedcba9876543210"
+            app = notificationApp("com.example.mail", "Mail")
+            title = "Invoice"
+            time = 1_798_100_001
+        }
 
-        /** Every message, with its type byte and JSON body. */
-        private val VECTORS = listOf(
-            Triple(PeerMessage.PairRequest(UUID.fromString(SESSION_ID), PHONE), 0x01, """{"sid":"$SESSION_ID","device":$PHONE_JSON}"""),
-            Triple(PeerMessage.PairDetails(PHONE), 0x02, PHONE_JSON),
-            Triple(PeerMessage.PairConfirm, 0x03, ""),
-            Triple(PeerMessage.PairAccept, 0x04, ""),
-            Triple(PeerMessage.PairStored, 0x05, ""),
-            Triple(PeerMessage.PairReject(RejectReason.DECLINED), 0x06, """{"reason":"declined"}"""),
-            Triple(PeerMessage.PairReject(RejectReason.EXPIRED), 0x06, """{"reason":"expired"}"""),
-            Triple(PeerMessage.PairReject(RejectReason.REFUSED), 0x06, """{"reason":"refused"}"""),
-            Triple(PeerMessage.Hello(PHONE), 0x10, PHONE_JSON),
-            Triple(PeerMessage.Ping, 0x11, ""),
-            Triple(PeerMessage.Pong, 0x12, ""),
-            Triple(PeerMessage.NotLinked, 0x13, ""),
-            Triple(PeerMessage.Subscribe(listOf("battery", "screenTime")), 0x14, """{"topics":["battery","screenTime"]}"""),
-            Triple(PeerMessage.Battery(BatteryStatus(82, State.CHARGING, Source.USB)), 0x15, """{"level":82,"state":"charging","source":"usb"}"""),
-            Triple(PeerMessage.Battery(BatteryStatus(80, State.NOT_CHARGING, Source.WIRELESS)), 0x15, """{"level":80,"state":"notCharging","source":"wireless"}"""),
-            Triple(PeerMessage.Battery(BatteryStatus(7, State.DISCHARGING)), 0x15, """{"level":7,"state":"discharging"}"""),
-            Triple(PeerMessage.ScreenTimeReport(ScreenTime(access = false, days = emptyList())), 0x16, """{"access":false,"days":[]}"""),
-            Triple(PeerMessage.ScreenTimeReport(ScreenTime(access = true, days = listOf(DAY))), 0x16, """{"access":true,"days":[$DAY_JSON]}"""),
-            Triple(PeerMessage.ListFiles(FileListRequest(1, "", PageRequest(100))), 0x17, """{"id":1,"path":"","page":{"limit":100}}"""),
-            Triple(
-                PeerMessage.ListFiles(FileListRequest(2, "DCIM/Camera", PageRequest(100, "fIMG_1.jpg"))), 0x17,
-                """{"id":2,"path":"DCIM/Camera","page":{"limit":100,"cursor":"fIMG_1.jpg"}}""",
+        private fun battery(level: Int, state: State, source: Source = Source.SOURCE_UNSPECIFIED) =
+            peerMessage { battery = batteryStatus(level, state, source) }
+        private fun listFailure(id: Int, reason: FileListFailure.Reason) = peerMessage { filesFailed = fileListFailure(id, reason) }
+        private fun downloadFailure(reason: FileDownloadFailure.Reason) = peerMessage { downloadFailed = fileDownloadFailure(8, reason) }
+        private fun notificationAnswer(failure: NotificationResult.Failure? = null) = peerMessage { notificationResult = notificationResult(1, failure) }
+        private fun textAnswer(conversation: String? = null, failure: SendTextResult.Failure? = null) =
+            peerMessage { textResult = sendTextResult(5, conversation, failure) }
+
+        /** By the names in [PeerMessageVectors]. */
+        private val MESSAGES: Map<String, PeerMessage> = mapOf(
+            "pair_request" to pairRequested(UUID.fromString("6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b"), PHONE),
+            "pair_details" to
+                peerMessage { pairDetails = deviceDescription("mac-1", "MacBook", "Mac16,1", "macOS 27.2", DeviceDescription.Kind.KIND_COMPUTER) },
+            "pair_confirm" to PAIR_CONFIRM,
+            "pair_accept" to PAIR_ACCEPT,
+            "pair_stored" to PAIR_STORED,
+            "pair_reject_declined" to pairRejected(PairReject.Reason.REASON_DECLINED),
+            "pair_reject_expired" to pairRejected(PairReject.Reason.REASON_EXPIRED),
+            "pair_reject_refused" to pairRejected(PairReject.Reason.REASON_REFUSED),
+            "hello" to peerMessage { hello = PHONE },
+            "hello_tablet" to
+                peerMessage { hello = deviceDescription("tablet-1", "Tab", "Google Tab", "Android 17", DeviceDescription.Kind.KIND_TABLET) },
+            "ping" to PING,
+            "pong" to PONG,
+            "not_linked" to NOT_LINKED,
+            "subscribe" to subscribed(
+                Subscribe.Topic.TOPIC_BATTERY, Subscribe.Topic.TOPIC_SCREEN_TIME, Subscribe.Topic.TOPIC_NOTIFICATIONS, Subscribe.Topic.TOPIC_TEXTS,
             ),
-            Triple(
-                PeerMessage.Files(FileList(2, Page(listOf(FOLDER, PHOTO), "fIMG_2.jpg", 240))), 0x18,
-                """{"id":2,"page":{"items":[{"name":"Trips","kind":"folder","modified":1798000000,"items":12},{"name":"IMG_2.jpg","kind":"file","modified":1798000001,"size":5000000000,"type":"image/jpeg"}],"next":"fIMG_2.jpg","total":240}}""",
+            "battery_charging" to battery(82, State.STATE_CHARGING, Source.SOURCE_USB),
+            "battery_not_charging" to battery(80, State.STATE_NOT_CHARGING, Source.SOURCE_WIRELESS),
+            "battery_full" to battery(100, State.STATE_FULL, Source.SOURCE_AC),
+            "battery_dock" to battery(50, State.STATE_CHARGING, Source.SOURCE_DOCK),
+            "battery_discharging" to battery(7, State.STATE_DISCHARGING),
+            "battery_empty" to peerMessage { battery = BatteryStatus.getDefaultInstance() },
+            "screen_time_no_access" to peerMessage { screenTime = ScreenTime.getDefaultInstance() },
+            "screen_time" to peerMessage { screenTime = screenTime { access = true; days += DAY } },
+            "list_files_top" to peerMessage { listFiles = fileListRequest(1, "", pageRequest(100)) },
+            "list_files" to peerMessage { listFiles = fileListRequest(2, "DCIM/Camera", pageRequest(100, "fIMG_1.jpg")) },
+            // With the functions that the app uses.
+            "files" to filesMessage(2, Page(listOf(FOLDER, PHOTO), "fIMG_2.jpg", 240)),
+            "files_empty_file" to filesMessage(
+                3,
+                Page(
+                    listOf(
+                        fileEntry("empty", FileEntry.Kind.KIND_FILE, 0, size = 0), fileEntry("none", FileEntry.Kind.KIND_FOLDER, 0, items = 0),
+                    ),
+                    total = 2,
+                ),
             ),
-            Triple(PeerMessage.Files(FileList(3, Page(emptyList(), total = 0))), 0x18, """{"id":3,"page":{"items":[],"total":0}}"""),
-            Triple(PeerMessage.FilesFailed(FileListFailure(4, Reason.NO_ACCESS)), 0x19, """{"id":4,"reason":"noAccess"}"""),
-            Triple(PeerMessage.FilesFailed(FileListFailure(5, Reason.NOT_FOUND)), 0x19, """{"id":5,"reason":"notFound"}"""),
-            Triple(PeerMessage.FilesFailed(FileListFailure(6, Reason.UNREADABLE)), 0x19, """{"id":6,"reason":"unreadable"}"""),
-            Triple(
-                PeerMessage.Download(FileDownloadRequest(7, "DCIM/IMG_2.jpg", 4_000_000_000)), 0x1A,
-                """{"id":7,"path":"DCIM/IMG_2.jpg","offset":4000000000}""",
+            "files_none" to filesMessage(3, Page(emptyList(), total = 0)),
+            "files_failed_no_access" to listFailure(4, FileListFailure.Reason.REASON_NO_ACCESS),
+            "files_failed_not_found" to listFailure(5, FileListFailure.Reason.REASON_NOT_FOUND),
+            "files_failed_unreadable" to listFailed(6, FileListFailure.Reason.REASON_UNREADABLE),
+            "download_file" to peerMessage { downloadFile = fileDownloadRequest(7, "DCIM/IMG_2.jpg", 4_000_000_000) },
+            "download_file_urgent" to peerMessage { downloadFile = fileDownloadRequest(9, "DCIM/IMG_2.jpg", 4, urgent = true) },
+            "file_start" to peerMessage { fileStart = fileStart(7, 5_000_000_000, 1_798_000_001) },
+            "file_data" to peerMessage { fileData = fileData(0x01020305, "hello".toByteArray()) },
+            "file_end" to fileEnded(7),
+            "download_failed_no_access" to downloadFailure(FileDownloadFailure.Reason.REASON_NO_ACCESS),
+            "download_failed_not_found" to downloadFailure(FileDownloadFailure.Reason.REASON_NOT_FOUND),
+            "download_failed_unreadable" to downloadFailure(FileDownloadFailure.Reason.REASON_UNREADABLE),
+            "download_failed_changed" to downloadFailure(FileDownloadFailure.Reason.REASON_CHANGED),
+            "cancel_download" to downloadCancelled(7),
+            "notification_sync" to peerMessage { notificationSync = notificationSync(true, listOf(CHAT_ID, MAIL_ID)) },
+            "notification_sync_no_access" to peerMessage { notificationSync = notificationSync(false, emptyList()) },
+            "notification_posted_chat" to peerMessage { notificationPosted = CHAT },
+            "notification_posted_mail" to peerMessage { notificationPosted = MAIL },
+            "notifications_removed" to notificationsRemoved(listOf(CHAT_ID)),
+            "dismiss_notifications" to peerMessage { dismissNotifications = dismissNotifications(1, listOf(CHAT_ID)) },
+            "press_notification_reply" to peerMessage { pressNotification = pressNotification(2, CHAT_ID, REVISION, 0, "On my way") },
+            "press_notification_button" to peerMessage { pressNotification = pressNotification(3, CHAT_ID, REVISION, 2) },
+            "snooze_notification" to peerMessage { snoozeNotification = snoozeNotification(4, CHAT_ID, 60) },
+            "notification_result" to notificationAnswer(),
+            "notification_result_no_access" to notificationAnswer(NotificationResult.Failure.FAILURE_NO_ACCESS),
+            "notification_result_gone" to notificationAnswer(NotificationResult.Failure.FAILURE_GONE),
+            "notification_result_changed" to notificationAnswer(NotificationResult.Failure.FAILURE_CHANGED),
+            "notification_result_locked" to notificationAnswer(NotificationResult.Failure.FAILURE_LOCKED),
+            "notification_result_failed" to notificationAnswer(NotificationResult.Failure.FAILURE_FAILED),
+            "load_image" to peerMessage { loadImage = imageRequest(ICON) },
+            "image" to peerMessage { image = notificationImage(ICON, "89504e470d0a1a0a".hexToByteArray()) },
+            "image_gone" to peerMessage { image = notificationImage(ICON) },
+            "list_photos" to peerMessage { listPhotos = photoListRequest(10, pageRequest(200)) },
+            "list_photos_album" to peerMessage { listPhotos = photoListRequest(12, pageRequest(200), "DCIM/Trips") },
+            "photos" to photosMessage(
+                10,
+                Page(listOf(photo("42", "DCIM/Camera/IMG_2.jpg", 1_798_000_001, 5_000_000, "image/jpeg", 3000, 4000), SMALL_PHOTO), "1798000000:7", 240),
             ),
-            Triple(PeerMessage.Start(FileStart(7, 5_000_000_000, 1_798_000_001)), 0x1B, """{"id":7,"size":5000000000,"modified":1798000001}"""),
-            Triple(PeerMessage.End(7), 0x1D, """{"id":7}"""),
-            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.NO_ACCESS)), 0x1E, """{"id":8,"reason":"noAccess"}"""),
-            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.NOT_FOUND)), 0x1E, """{"id":8,"reason":"notFound"}"""),
-            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.UNREADABLE)), 0x1E, """{"id":8,"reason":"unreadable"}"""),
-            Triple(PeerMessage.DownloadFailed(FileDownloadFailure(8, FileDownloadFailure.Reason.CHANGED)), 0x1E, """{"id":8,"reason":"changed"}"""),
-            Triple(PeerMessage.CancelDownload(7), 0x1F, """{"id":7}"""),
-            Triple(PeerMessage.NotificationsSynced(NotificationSync(true, listOf(CHAT_ID, MAIL_ID))), 0x20, """{"access":true,"ids":["$CHAT_ID","$MAIL_ID"]}"""),
-            Triple(PeerMessage.NotificationsSynced(NotificationSync(false, emptyList())), 0x20, """{"access":false,"ids":[]}"""),
-            Triple(PeerMessage.NotificationPosted(CHAT), 0x21, CHAT_JSON),
-            Triple(PeerMessage.NotificationPosted(MAIL), 0x21, MAIL_JSON),
-            Triple(PeerMessage.NotificationsRemoved(listOf(CHAT_ID)), 0x22, """{"ids":["$CHAT_ID"]}"""),
-            Triple(PeerMessage.Command(NotificationCommand.Clear(1, listOf(CHAT_ID))), 0x23, """{"request":1,"ids":["$CHAT_ID"]}"""),
-            Triple(
-                PeerMessage.Command(NotificationCommand.Press(2, CHAT_ID, "0123456789abcdef", 0, "On my way")), 0x24,
-                """{"request":2,"id":"$CHAT_ID","revision":"0123456789abcdef","action":0,"text":"On my way"}""",
+            "load_thumbnail" to peerMessage { loadThumbnail = thumbnailRequest(11, "42") },
+            "thumbnail" to peerMessage { thumbnail = thumbnail(0x01020305, "hello".toByteArray()) },
+            "thumbnail_none" to peerMessage { thumbnail = thumbnail(1, ByteArray(0)) },
+            "list_albums" to peerMessage { listAlbums = albumListRequest(13, pageRequest(200, "/camera")) },
+            "albums" to albumsMessage(
+                13,
+                Page(
+                    listOf(
+                        photoAlbum("/recents", "Recents", PhotoAlbum.Kind.KIND_RECENTS, 1204, SMALL_PHOTO),
+                        photoAlbum("/camera", "Camera", PhotoAlbum.Kind.KIND_CAMERA, 1, SMALL_PHOTO),
+                        photoAlbum("/favorites", "Favorites", PhotoAlbum.Kind.KIND_FAVORITES, 0),
+                        photoAlbum("/screenshots", "Screenshots", PhotoAlbum.Kind.KIND_SCREENSHOTS, 0),
+                        photoAlbum("DCIM/Trips", "Trips", PhotoAlbum.Kind.KIND_FOLDER, 0),
+                    ),
+                    "DCIM/Trips", 9,
+                ),
             ),
-            Triple(
-                PeerMessage.Command(NotificationCommand.Press(3, CHAT_ID, "0123456789abcdef", 2)), 0x24,
-                """{"request":3,"id":"$CHAT_ID","revision":"0123456789abcdef","action":2}""",
-            ),
-            Triple(PeerMessage.Command(NotificationCommand.Snooze(4, CHAT_ID, 60)), 0x25, """{"request":4,"id":"$CHAT_ID","minutes":60}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1)), 0x26, """{"request":1}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.NO_ACCESS)), 0x26, """{"request":1,"failure":"noAccess"}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.GONE)), 0x26, """{"request":1,"failure":"gone"}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.CHANGED)), 0x26, """{"request":1,"failure":"changed"}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.LOCKED)), 0x26, """{"request":1,"failure":"locked"}"""),
-            Triple(PeerMessage.NotificationAnswer(NotificationResult(1, NotificationResult.Failure.FAILED)), 0x26, """{"request":1,"failure":"failed"}"""),
-            Triple(PeerMessage.LoadImage(ImageRequest("1".repeat(32))), 0x27, """{"id":"${"1".repeat(32)}"}"""),
-            Triple(PeerMessage.Image(NotificationImage("1".repeat(32), "iVBORw0KGgo=")), 0x28, """{"id":"${"1".repeat(32)}","png":"iVBORw0KGgo="}"""),
-            Triple(PeerMessage.Image(NotificationImage("1".repeat(32))), 0x28, """{"id":"${"1".repeat(32)}"}"""),
-            Triple(
-                PeerMessage.Download(FileDownloadRequest(9, "DCIM/IMG_2.jpg", 4, urgent = true)), 0x1A,
-                """{"id":9,"path":"DCIM/IMG_2.jpg","offset":4,"urgent":true}""",
-            ),
-            Triple(PeerMessage.ListPhotos(PhotoListRequest(10, PageRequest(200))), 0x29, """{"id":10,"page":{"limit":200}}"""),
-            Triple(
-                PeerMessage.Photos(
-                    PhotoList(
-                        10,
-                        Page(
-                            listOf(
-                                Photo("42", "DCIM/Camera/IMG_2.jpg", 1_798_000_001, 5_000_000, "image/jpeg", 3000, 4000),
-                                Photo("7", "Pictures/a.webp", 1_798_000_000, 9),
-                            ),
-                            "1798000000:7", 240,
+            "list_conversations" to peerMessage { listConversations = conversationListRequest(14, pageRequest(100)) },
+            "list_conversations_query" to
+                peerMessage { listConversations = conversationListRequest(15, pageRequest(100, "1798100000000:3"), "maya") },
+            "conversations" to conversationsMessage(
+                15,
+                Page(
+                    listOf(
+                        conversation("3", listOf(recipient("+15550100", "Maya")), textMessage("42", "See you at 7? 👩‍💻", 1_798_100_000, false), 2, true),
+                        conversation(
+                            "9", listOf(recipient("AD-MYBANK")), textMessage("7", "Hi", 1_798_000_000, true, TextMessage.State.STATE_FAILED), 0, false,
                         ),
                     ),
+                    "1798000000000:9", 12,
                 ),
-                0x2A,
-                """{"id":10,"page":{"items":[{"id":"42","path":"DCIM/Camera/IMG_2.jpg","taken":1798000001,"size":5000000,"type":"image/jpeg","width":3000,"height":4000},{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}],"next":"1798000000:7","total":240}}""",
             ),
-            Triple(PeerMessage.LoadThumbnail(ThumbnailRequest(11, "42")), 0x2B, """{"id":11,"photo":"42"}"""),
-            Triple(
-                PeerMessage.ListPhotos(PhotoListRequest(12, PageRequest(200), "DCIM/Trips")), 0x29,
-                """{"id":12,"page":{"limit":200},"album":"DCIM/Trips"}""",
-            ),
-            Triple(PeerMessage.ListAlbums(AlbumListRequest(13, PageRequest(200, "/camera"))), 0x2D, """{"id":13,"page":{"limit":200,"cursor":"/camera"}}"""),
-            Triple(
-                PeerMessage.Albums(
-                    AlbumList(
-                        13,
-                        Page(
-                            listOf(
-                                PhotoAlbum("/recents", "Recents", PhotoAlbum.Kind.RECENTS, 1204, Photo("7", "Pictures/a.webp", 1_798_000_000, 9)),
-                                PhotoAlbum("/camera", "Camera", PhotoAlbum.Kind.CAMERA, 1, Photo("7", "Pictures/a.webp", 1_798_000_000, 9)),
-                                PhotoAlbum("/favorites", "Favorites", PhotoAlbum.Kind.FAVORITES, 0),
-                                PhotoAlbum("/screenshots", "Screenshots", PhotoAlbum.Kind.SCREENSHOTS, 0),
-                                PhotoAlbum("DCIM/Trips", "Trips", PhotoAlbum.Kind.FOLDER, 0),
-                            ),
-                            "DCIM/Trips", 9,
-                        ),
-                    ),
-                ),
-                0x2E,
-                """{"id":13,"page":{"items":[{"id":"/recents","name":"Recents","kind":"recents","count":1204,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/camera","name":"Camera","kind":"camera","count":1,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/favorites","name":"Favorites","kind":"favorites","count":0},{"id":"/screenshots","name":"Screenshots","kind":"screenshots","count":0},{"id":"DCIM/Trips","name":"Trips","kind":"folder","count":0}],"next":"DCIM/Trips","total":9}}""",
-            ),
-            Triple(PeerMessage.TextsChanged(TextsChange(true)), 0x37, """{"access":true}"""),
-            Triple(PeerMessage.MarkRead(MarkReadRequest("3", "42")), 0x38, """{"conversation":"3","text":"42"}"""),
-            Triple(PeerMessage.ListConversations(ConversationListRequest(14, PageRequest(100))), 0x2F, """{"id":14,"page":{"limit":100}}"""),
-            Triple(
-                PeerMessage.ListConversations(ConversationListRequest(15, PageRequest(100, "1798100000000:3"), "maya")), 0x2F,
-                """{"id":15,"page":{"limit":100,"cursor":"1798100000000:3"},"query":"maya"}""",
-            ),
-            Triple(
-                PeerMessage.Conversations(
-                    ConversationList(
-                        15,
-                        Page(
-                            listOf(
-                                Conversation(
-                                    "3", listOf(Conversation.Recipient("+15550100", "Maya")), Text("42", "See you at 7? 👩‍💻", 1_798_100_000, false), 2, true,
-                                ),
-                                Conversation("9", listOf(Conversation.Recipient("AD-MYBANK")), Text("7", "Hi", 1_798_000_000, true, Text.State.FAILED), 0, false),
-                            ),
-                            "1798000000000:9", 12,
-                        ),
-                    ),
-                ),
-                0x30,
-                """{"id":15,"page":{"items":[{"id":"3","recipients":[{"number":"+15550100","name":"Maya"}],"text":{"id":"42","text":"See you at 7? 👩‍💻","time":1798100000,"mine":false},"unread":2,"canReply":true},{"id":"9","recipients":[{"number":"AD-MYBANK"}],"text":{"id":"7","text":"Hi","time":1798000000,"mine":true,"state":"failed"},"unread":0,"canReply":false}],"next":"1798000000000:9","total":12}}""",
-            ),
-            Triple(PeerMessage.ListTexts(TextListRequest(16, "3", PageRequest(100))), 0x31, """{"id":16,"conversation":"3","page":{"limit":100}}"""),
-            Triple(
-                PeerMessage.Texts(TextList(16, Page(listOf(Text("43", "Yes", 1_798_100_001, true, Text.State.SENDING)), total = 1))), 0x32,
-                """{"id":16,"page":{"items":[{"id":"43","text":"Yes","time":1798100001,"mine":true,"state":"sending"}],"total":1}}""",
-            ),
-            Triple(PeerMessage.ListContacts(ContactListRequest(17, PageRequest(50), "ma")), 0x33, """{"id":17,"page":{"limit":50},"query":"ma"}"""),
-            Triple(
-                PeerMessage.Contacts(ContactList(17, Page(listOf(Contact("Maya", "+1 555-0100", "Mobile"), Contact("Max", "5550101")), total = 2))), 0x34,
-                """{"id":17,"page":{"items":[{"name":"Maya","number":"+1 555-0100","type":"Mobile"},{"name":"Max","number":"5550101"}],"total":2}}""",
-            ),
-            Triple(PeerMessage.SendText(SendTextRequest(5, "+15550100", "On my way")), 0x35, """{"request":5,"to":"+15550100","text":"On my way"}"""),
-            Triple(PeerMessage.TextResult(SendTextResult(5, "3")), 0x36, """{"request":5,"conversation":"3"}"""),
-            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.NO_ACCESS)), 0x36, """{"request":5,"failure":"noAccess"}"""),
-            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.NO_SERVICE)), 0x36, """{"request":5,"failure":"noService"}"""),
-            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.FAILED)), 0x36, """{"request":5,"failure":"failed"}"""),
-            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.UNCONFIRMED)), 0x36, """{"request":5,"failure":"unconfirmed"}"""),
+            "list_texts" to peerMessage { listTexts = textListRequest(16, "3", pageRequest(100)) },
+            "texts" to textsMessage(16, Page(listOf(textMessage("43", "Yes", 1_798_100_001, true, TextMessage.State.STATE_SENDING)), total = 1)),
+            "list_contacts" to peerMessage { listContacts = contactListRequest(17, pageRequest(50), "ma") },
+            "contacts" to contactsMessage(17, Page(listOf(phoneContact("Maya", "+1 555-0100", "Mobile"), phoneContact("Max", "5550101")), total = 2)),
+            "send_text" to peerMessage { sendText = sendTextRequest(5, "+15550100", "On my way") },
+            "text_result" to textAnswer("3"),
+            "text_result_no_access" to textAnswer(failure = SendTextResult.Failure.FAILURE_NO_ACCESS),
+            "text_result_no_service" to textAnswer(failure = SendTextResult.Failure.FAILURE_NO_SERVICE),
+            "text_result_failed" to textAnswer(failure = SendTextResult.Failure.FAILURE_FAILED),
+            "text_result_unconfirmed" to textAnswer(failure = SendTextResult.Failure.FAILURE_UNCONFIRMED),
+            "texts_changed" to peerMessage { textsChanged = textsChange { access = true } },
+            "mark_read" to peerMessage { markRead = markReadRequest("3", "42") },
         )
     }
 }

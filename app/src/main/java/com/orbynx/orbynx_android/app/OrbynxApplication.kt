@@ -10,9 +10,7 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
-import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.SecureChannel
-import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
 import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
@@ -37,6 +35,8 @@ import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.orbynx_android.shared.ThemeStore
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -74,8 +74,8 @@ class OrbynxApplication : Application() {
     /** What Macs can subscribe to, by topic, except for the notifications and texts. */
     val reports by lazy {
         mapOf(
-            Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),
-            Topic.SCREEN_TIME to screenTime.reports().map(PeerMessage::ScreenTimeReport),
+            Subscribe.Topic.TOPIC_BATTERY to batteryStatus().map { peerMessage { battery = it } },
+            Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime.reports().map { peerMessage { this.screenTime = it } },
         )
     }
     val sessions by lazy {

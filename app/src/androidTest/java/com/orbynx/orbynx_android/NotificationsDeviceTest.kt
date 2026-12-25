@@ -4,14 +4,18 @@ import android.graphics.BitmapFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
-import com.orbynx.orbynx_android.communication.NotificationCommand
-import com.orbynx.orbynx_android.communication.NotificationImage
-import com.orbynx.orbynx_android.communication.NotificationResult
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhoneNotification
-import com.orbynx.orbynx_android.communication.PhoneNotification.Action
+import com.orbynx.orbynx_android.communication.NotificationLimits
+import com.orbynx.orbynx_android.communication.dismissNotifications
+import com.orbynx.orbynx_android.communication.failureOrNull
+import com.orbynx.orbynx_android.communication.notificationAction
+import com.orbynx.orbynx_android.communication.pressNotification
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
-import java.util.Base64
+import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.PhoneNotification.Action
+import com.orbynx.protocol.notificationSyncOrNull
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -53,42 +57,42 @@ class NotificationsDeviceTest {
             launch { app.notifications.updates().collect { messages.send(it) } },
         )
         withTimeout(30_000) {
-            while (true) if ((messages.receive() as? PeerMessage.NotificationsSynced)?.sync?.access == false) break
+            while (true) if (messages.receive().notificationSyncOrNull?.access == false) break
             FakeChat.allowListener(app, true)
-            while (true) if ((messages.receive() as? PeerMessage.NotificationsSynced)?.sync?.access == true) break
+            while (true) if (messages.receive().notificationSyncOrNull?.access == true) break
 
             for (kind in listOf("ongoing", "local", "empty")) FakeChat.send(FakeChatApp.POST, "stays on the phone", kind)
             FakeChat.send(FakeChatApp.POST, "See you at 7? 👩‍💻")
             val chat = next { true }
             assertEquals("Maya", chat.title)
             assertEquals("See you at 7? 👩‍💻", chat.text)
-            assertEquals(listOf("Maya" to false), chat.messages.map { it.sender to it.mine })
+            assertEquals(listOf("Maya" to false), chat.messagesList.map { it.sender to it.mine })
             assertTrue(chat.clearable && chat.alerts)
             // "Open" is missing, because it opens a screen.
             assertEquals(
-                listOf(Action(2, "Reply", Action.Kind.REPLY, listOf("Yes", "On my way")), Action(1, "Mark as read", Action.Kind.BUTTON)),
-                chat.actions,
+                listOf(notificationAction(2, "Reply", Action.Kind.KIND_REPLY, listOf("Yes", "On my way")), notificationAction(1, "Mark as read", Action.Kind.KIND_BUTTON)),
+                chat.actionsList,
             )
-            val icon = Base64.getDecoder().decode(app.notifications.image(chat.app.icon!!).png)
+            val icon = app.notifications.image(chat.app.icon).png.toByteArray()
             val picture = BitmapFactory.decodeByteArray(icon, 0, icon.size)
-            assertTrue(maxOf(picture.width, picture.height) <= NotificationImage.MAX_SIZE)
+            assertTrue(maxOf(picture.width, picture.height) <= NotificationLimits.MAX_IMAGE_SIZE)
 
             // The app adds the reply to its chat.
-            assertNull(app.notifications.perform(NotificationCommand.Press(1, chat.id, chat.revision, 2, "Yes, at the café")).failure)
-            val answered = next { it.messages.size == 2 }
+            assertNull(app.notifications.perform(peerMessage { pressNotification = pressNotification(1, chat.id, chat.revision, 2, "Yes, at the café") }).failureOrNull)
+            val answered = next { it.messagesCount == 2 }
             assertEquals(chat.id, answered.id)
-            assertEquals("Yes, at the café" to true, answered.messages.last().let { it.text to it.mine })
+            assertEquals("Yes, at the café" to true, answered.messagesList.last().let { it.text to it.mine })
 
             assertEquals(
-                NotificationResult.Failure.CHANGED,
-                app.notifications.perform(NotificationCommand.Press(2, chat.id, chat.revision, 1)).failure,
+                NotificationResult.Failure.FAILURE_CHANGED,
+                app.notifications.perform(peerMessage { pressNotification = pressNotification(2, chat.id, chat.revision, 1) }).failure,
             )
-            assertNull(app.notifications.perform(NotificationCommand.Clear(3, listOf(chat.id))).failure)
-            while (true) if (chat.id in ((messages.receive() as? PeerMessage.NotificationsRemoved)?.ids ?: continue)) break
+            assertNull(app.notifications.perform(peerMessage { dismissNotifications = dismissNotifications(3, listOf(chat.id)) }).failureOrNull)
+            while (chat.id !in messages.receive().notificationsRemoved.idsList) { }
 
             // The user takes the access back.
             FakeChat.allowListener(app, false)
-            while (true) if ((messages.receive() as? PeerMessage.NotificationsSynced)?.sync?.access == false) break
+            while (true) if (messages.receive().notificationSyncOrNull?.access == false) break
         }
         jobs.forEach { it.cancel() }
     }

@@ -5,9 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import com.orbynx.orbynx_android.communication.BatteryStatus
-import com.orbynx.orbynx_android.communication.BatteryStatus.Source
-import com.orbynx.orbynx_android.communication.BatteryStatus.State
+import com.orbynx.protocol.BatteryStatus
+import com.orbynx.protocol.BatteryStatus.Source
+import com.orbynx.protocol.BatteryStatus.State
+import com.orbynx.protocol.batteryStatus
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -37,21 +38,22 @@ fun Context.batteryStatus(): Flow<BatteryStatus> = callbackFlow {
 /** From the extras of `ACTION_BATTERY_CHANGED`, or `null` if the level is unknown. */
 internal fun batteryStatus(level: Int, scale: Int, status: Int, plugged: Int): BatteryStatus? {
     if (scale <= 0 || level !in 0..scale) return null
-    return BatteryStatus(
-        level = level * 100 / scale,
+    val percent = level * 100 / scale
+    return batteryStatus {
+        this.level = percent
         state = when (status) {
-            BatteryManager.BATTERY_STATUS_CHARGING -> State.CHARGING
-            BatteryManager.BATTERY_STATUS_DISCHARGING -> State.DISCHARGING
-            BatteryManager.BATTERY_STATUS_FULL -> State.FULL
-            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> State.NOT_CHARGING
-            else -> State.UNKNOWN
-        },
+            BatteryManager.BATTERY_STATUS_CHARGING -> State.STATE_CHARGING
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> State.STATE_DISCHARGING
+            BatteryManager.BATTERY_STATUS_FULL -> State.STATE_FULL
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> State.STATE_NOT_CHARGING
+            else -> State.STATE_UNSPECIFIED
+        }
         source = when (plugged) {
-            BatteryManager.BATTERY_PLUGGED_AC -> Source.AC
-            BatteryManager.BATTERY_PLUGGED_USB -> Source.USB
-            BatteryManager.BATTERY_PLUGGED_WIRELESS -> Source.WIRELESS
-            BatteryManager.BATTERY_PLUGGED_DOCK -> Source.DOCK
-            else -> null
-        },
-    )
+            BatteryManager.BATTERY_PLUGGED_AC -> Source.SOURCE_AC
+            BatteryManager.BATTERY_PLUGGED_USB -> Source.SOURCE_USB
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> Source.SOURCE_WIRELESS
+            BatteryManager.BATTERY_PLUGGED_DOCK -> Source.SOURCE_DOCK
+            else -> Source.SOURCE_UNSPECIFIED
+        }
+    }
 }

@@ -1,6 +1,8 @@
 package com.orbynx.orbynx_android.devices.monitoring
 
-import com.orbynx.orbynx_android.communication.ScreenTime
+import com.orbynx.orbynx_android.communication.ScreenTimeLimits
+import com.orbynx.protocol.ScreenTime
+import com.orbynx.protocol.ScreenTimeKt
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -71,16 +73,16 @@ class ScreenTimeCalculator(private val zone: ZoneId) {
         }
         advance(now.toEpochMilli())
 
-        return tallies.map { (date, tally) ->
-            ScreenTime.Day(
-                date = date.toString(),
-                seconds = seconds(tally.total),
-                hours = tally.hours.map(::seconds),
-                apps = tally.apps.entries.filter { it.value >= 1_000 }
+        return tallies.map { (day, tally) ->
+            ScreenTimeKt.day {
+                date = day.toString()
+                seconds = wholeSeconds(tally.total)
+                hours += tally.hours.map(::wholeSeconds)
+                apps += tally.apps.entries.filter { it.value >= 1_000 }
                     .sortedByDescending { it.value }
-                    .take(ScreenTime.MAX_APPS)
-                    .map { (app, time) -> ScreenTime.App(app, name(app), seconds(time)) },
-            )
+                    .take(ScreenTimeLimits.MAX_APPS)
+                    .map { (app, time) -> report(app, name(app), time) }
+            }
         }
     }
 
@@ -99,7 +101,13 @@ class ScreenTimeCalculator(private val zone: ZoneId) {
         }
     }
 
-    private fun seconds(millis: Long) = (millis / 1_000).toInt()
+    private fun report(app: String, label: String, millis: Long): ScreenTime.App = ScreenTimeKt.app {
+        id = app
+        name = label
+        seconds = wholeSeconds(millis)
+    }
+
+    private fun wholeSeconds(millis: Long) = (millis / 1_000).toInt()
 
     private companion object {
         /** The system stops an activity at most this long after it was hidden. */

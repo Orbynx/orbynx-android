@@ -14,13 +14,16 @@ import android.service.notification.StatusBarNotification
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.graphics.scale
-import com.orbynx.orbynx_android.communication.NotificationImage
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhoneNotification
-import com.orbynx.orbynx_android.communication.PhoneNotification.Action
-import com.orbynx.orbynx_android.communication.PhoneNotification.Message
+import com.orbynx.orbynx_android.communication.NotificationLimits
 import com.orbynx.orbynx_android.shared.printable
+import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.PhoneNotification.Action
+import com.orbynx.protocol.PhoneNotification.Message
+import com.orbynx.protocol.PhoneNotificationKt
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.phoneNotification
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.security.MessageDigest
 
 /** Turns Android's notifications into what Macs get. It decodes pictures, so call it off the main thread. */
@@ -48,40 +51,39 @@ class NotificationReader(private val context: Context) {
         val user = notification.extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON, Person::class.java)?.key
         val avatar = (notification.getLargeIcon() ?: chat.lastOrNull { it.senderPerson != null }?.senderPerson?.icon)?.let(::picture)
         val extras = notification.extras
-        val title = printable(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE), PhoneNotification.MAX_TITLE)
-            .ifEmpty { printable(extras.getCharSequence(Notification.EXTRA_TITLE), PhoneNotification.MAX_TITLE) }
+        val title = printable(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE), NotificationLimits.MAX_TITLE)
+            .ifEmpty { printable(extras.getCharSequence(Notification.EXTRA_TITLE), NotificationLimits.MAX_TITLE) }
         val text = sequenceOf(
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
             extras.getCharSequence(Notification.EXTRA_TEXT),
             extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n"),
             notification.tickerText,
-        ).map { printable(it, PhoneNotification.MAX_TEXT) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        ).map { printable(it, NotificationLimits.MAX_TEXT) }.firstOrNull { it.isNotEmpty() }.orEmpty()
         if (title.isEmpty() && text.isEmpty() && chat.isEmpty()) return null
 
-        val content = PhoneNotification(
-            id = hash(sbn.key.toByteArray(), PhoneNotification.ID_LENGTH),
-            revision = "",
-            app = info.app,
-            title = title,
-            text = text,
-            avatar = avatar?.first,
-            messages = chat.map {
-                Message(
-                    sender = it.senderPerson?.name?.let { name -> printable(name, PhoneNotification.MAX_NAME) }?.ifEmpty { null },
-                    text = printable(it.text, PhoneNotification.MAX_MESSAGE),
-                    time = it.timestamp / 1_000,
-                    mine = it.senderPerson == null || user != null && it.senderPerson?.key == user,
-                )
-            },
-            time = (notification.`when`.takeIf { it > 0 } ?: sbn.postTime) / 1_000,
+        val content = phoneNotification {
+            id = hash(sbn.key.toByteArray(), NotificationLimits.ID_LENGTH)
+            app = info.app
+            this.title = title
+            this.text = text
+            avatar?.let { this.avatar = it.first }
+            messages += chat.map {
+                PhoneNotificationKt.message {
+                    printable(it.senderPerson?.name, NotificationLimits.MAX_NAME).ifEmpty { null }?.let { name -> sender = name }
+                    this.text = printable(it.text, NotificationLimits.MAX_MESSAGE)
+                    time = it.timestamp / 1_000
+                    mine = it.senderPerson == null || user != null && it.senderPerson?.key == user
+                }
+            }
+            time = (notification.`when`.takeIf { it > 0 } ?: sbn.postTime) / 1_000
             alerts = ranking != null && ranking.importance >= NotificationManager.IMPORTANCE_DEFAULT && ranking.matchesInterruptionFilter() &&
-                !(isUpdate && notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0),
-            clearable = sbn.isClearable,
-            actions = actions(notification),
-        ).fitting()
+                !(isUpdate && notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            clearable = sbn.isClearable
+            actions += actions(notification)
+        }.fitting()
         return ActiveNotification(
             key = sbn.key,
-            content = content.copy(revision = content.contentHash()),
+            content = content.copy { revision = content.contentHash() },
             images = listOfNotNull(info.icon, avatar).toMap(),
             conversation = notification.shortcutId ?: title,
             lockedActions = notification.actions.orEmpty().withIndex().filter { it.value.isAuthenticationRequired }.mapTo(HashSet()) { it.index },
@@ -93,24 +95,30 @@ class NotificationReader(private val context: Context) {
     private fun messages(notification: Notification): List<Notification.MessagingStyle.Message> =
         @Suppress("DEPRECATION") // The new call checks for the exact class, and these are bundles.
         Notification.MessagingStyle.Message.getMessagesFromBundleArray(notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES))
-            .filter { !it.text.isNullOrBlank() }.takeLast(PhoneNotification.MAX_MESSAGES)
+            .filter { !it.text.isNullOrBlank() }.takeLast(NotificationLimits.MAX_MESSAGES)
 
     /** Without those that open a screen: Android blocks that for an app in the background. */
     private fun actions(notification: Notification): List<Action> = notification.actions.orEmpty().withIndex().mapNotNull { (index, action) ->
-        val title = printable(action.title, PhoneNotification.MAX_NAME)
+        val title = printable(action.title, NotificationLimits.MAX_NAME)
         val inputs = action.remoteInputs.orEmpty()
         if (title.isEmpty() || action.isContextual || action.actionIntent?.isActivity != false) return@mapNotNull null
         val reply = inputs.firstOrNull { it.allowFreeFormInput }
         when {
-            reply != null -> Action(
-                index, title, Action.Kind.REPLY,
-                reply.choices.orEmpty().map { printable(it, PhoneNotification.MAX_NAME) }.filter { it.isNotEmpty() }
-                    .take(PhoneNotification.MAX_CHOICES).ifEmpty { null },
-            )
-            inputs.isEmpty() -> Action(index, title, Action.Kind.BUTTON)
+            reply != null -> PhoneNotificationKt.action {
+                id = index
+                this.title = title
+                kind = Action.Kind.KIND_REPLY
+                choices += reply.choices.orEmpty().map { printable(it, NotificationLimits.MAX_NAME) }.filter { it.isNotEmpty() }
+                    .take(NotificationLimits.MAX_CHOICES)
+            }
+            inputs.isEmpty() -> PhoneNotificationKt.action {
+                id = index
+                this.title = title
+                kind = Action.Kind.KIND_BUTTON
+            }
             else -> null // It needs a choice or a file, which the Mac can't give.
         }
-    }.sortedBy { it.kind }.take(PhoneNotification.MAX_ACTIONS)
+    }.sortedBy { it.kind }.take(NotificationLimits.MAX_ACTIONS)
 
     private fun describe(packageName: String): AppInfo {
         val (name, drawable) = try {
@@ -119,8 +127,13 @@ class NotificationReader(private val context: Context) {
             null to null // It has no icon in the launcher, such as the system's own.
         }
         val icon = drawable?.let(::png)
-        val label = printable(name, PhoneNotification.MAX_NAME).ifEmpty { packageName.take(PhoneNotification.MAX_NAME) }
-        return AppInfo(PhoneNotification.App(packageName, label, icon?.first), icon)
+        val label = printable(name, NotificationLimits.MAX_NAME).ifEmpty { packageName.take(NotificationLimits.MAX_NAME) }
+        val app = PhoneNotificationKt.app {
+            id = packageName
+            this.name = label
+            icon?.let { this.icon = it.first }
+        }
+        return AppInfo(app, icon)
     }
 
     /** Only pictures that came with the notification or the app: an address could point at files that only Orbynx may read. */
@@ -135,15 +148,15 @@ class NotificationReader(private val context: Context) {
 
     /** The picture and its id. */
     private fun png(drawable: Drawable): Pair<String, ByteArray>? {
-        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: NotificationImage.MAX_SIZE
-        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: NotificationImage.MAX_SIZE
-        for (size in listOf(NotificationImage.MAX_SIZE, 96, 64)) {
+        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: NotificationLimits.MAX_IMAGE_SIZE
+        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: NotificationLimits.MAX_IMAGE_SIZE
+        for (size in listOf(NotificationLimits.MAX_IMAGE_SIZE, 96, 64)) {
             val scale = minOf(1f, size.toFloat() / maxOf(width, height))
             val (w, h) = maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
             // Drawn large and then made small, because drawing it small directly looks rough.
             val bitmap = if (maxOf(width, height) <= 512) drawable.toBitmap(width, height).scale(w, h) else drawable.toBitmap(w, h)
             val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-            if (bytes.size <= NotificationImage.MAX_BYTES) return hash(bytes, PhoneNotification.ID_LENGTH) to bytes
+            if (bytes.size <= NotificationLimits.MAX_IMAGE_BYTES) return hash(bytes, NotificationLimits.ID_LENGTH) to bytes
         }
         return null
     }
@@ -157,13 +170,58 @@ class NotificationReader(private val context: Context) {
 /** Shortens it until it fits in one message: first the oldest chat messages go, then half of the text. */
 internal fun PhoneNotification.fitting(): PhoneNotification {
     var fitting = this
-    while (PeerMessage.NotificationPosted(fitting).encode().size > PhoneNotification.MAX_BYTES - PhoneNotification.REVISION_LENGTH) {
-        fitting = if (fitting.messages.isNotEmpty()) fitting.copy(messages = fitting.messages.drop(1))
-        else fitting.copy(text = printable(fitting.text, fitting.text.codePointCount(0, fitting.text.length) / 2))
+    while (fitting.serializedSize > NotificationLimits.MAX_BYTES) {
+        fitting = if (fitting.messagesCount > 0) {
+            fitting.toBuilder().removeMessages(0).build()
+        } else {
+            val half = printable(fitting.text, fitting.text.codePointCount(0, fitting.text.length) / 2)
+            fitting.copy { text = half }
+        }
     }
     return fitting
 }
 
-/** The same for the same content, also after this app was restarted. */
-internal fun PhoneNotification.contentHash(): String =
-    NotificationReader.hash(PeerMessage.NotificationPosted(copy(revision = "", alerts = false)).encode(), PhoneNotification.REVISION_LENGTH)
+/**
+ * The same for the same content, also after this app was restarted or updated.
+ * It covers everything except `revision` and `alerts`.
+ *
+ * It doesn't hash the encoded message, because Protocol Buffers don't promise
+ * the same bytes for the same content. When you add a field to the message, add
+ * it here too. Every text has its length in front of it, so that none can take
+ * a part of the next one.
+ */
+internal fun PhoneNotification.contentHash(): String {
+    val bytes = ByteArrayOutputStream()
+    DataOutputStream(bytes).run {
+        fun write(text: String?) {
+            val encoded = text?.toByteArray()
+            writeInt(encoded?.size ?: -1)
+            encoded?.let { write(it) }
+        }
+        write(id)
+        write(app.id)
+        write(app.name)
+        write(if (app.hasIcon()) app.icon else null)
+        write(title)
+        write(text)
+        write(if (hasAvatar()) avatar else null)
+        writeInt(messagesCount)
+        for (message in messagesList) {
+            write(if (message.hasSender()) message.sender else null)
+            write(message.text)
+            writeLong(message.time)
+            writeBoolean(message.mine)
+        }
+        writeLong(time)
+        writeBoolean(clearable)
+        writeInt(actionsCount)
+        for (action in actionsList) {
+            writeInt(action.id)
+            write(action.title)
+            writeInt(action.kindValue)
+            writeInt(action.choicesCount)
+            action.choicesList.forEach(::write)
+        }
+    }
+    return NotificationReader.hash(bytes.toByteArray(), NotificationLimits.REVISION_LENGTH)
+}

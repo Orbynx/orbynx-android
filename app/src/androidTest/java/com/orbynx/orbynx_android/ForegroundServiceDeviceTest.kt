@@ -13,22 +13,31 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.background.ForegroundService
-import com.orbynx.orbynx_android.communication.DeviceDescription
-import com.orbynx.orbynx_android.communication.FileDownloadFailure
-import com.orbynx.orbynx_android.communication.FileDownloadRequest
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListRequest
-import com.orbynx.orbynx_android.communication.ImageRequest
-import com.orbynx.orbynx_android.communication.NotificationCommand
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.PhoneNotification
+import com.orbynx.orbynx_android.communication.NOT_LINKED
+import com.orbynx.orbynx_android.communication.PING
+import com.orbynx.orbynx_android.communication.PONG
 import com.orbynx.orbynx_android.communication.SecureChannel
-import com.orbynx.orbynx_android.communication.Topic
+import com.orbynx.orbynx_android.communication.deviceDescription
+import com.orbynx.orbynx_android.communication.dismissNotifications
+import com.orbynx.orbynx_android.communication.fileDownloadFailure
+import com.orbynx.orbynx_android.communication.fileDownloadRequest
+import com.orbynx.orbynx_android.communication.fileEnded
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.fileListRequest
+import com.orbynx.orbynx_android.communication.imageRequest
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.orbynx_android.communication.pressNotification
+import com.orbynx.orbynx_android.communication.subscribed
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.TCPConnection
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.peerMessage
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
@@ -54,7 +63,7 @@ import org.junit.runner.RunWith
 class ForegroundServiceDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as OrbynxApplication
-    private val mac = DeviceDescription("foreground-service-test", "Test Mac", "Mac15,3", "macOS 27.2", "computer")
+    private val mac = deviceDescription("foreground-service-test", "Test Mac", "Mac15,3", "macOS 27.2", DeviceDescription.Kind.KIND_COMPUTER)
 
     @Suppress("DEPRECATION") // It still lists the app's own services.
     private fun foregroundServices() = app.getSystemService(ActivityManager::class.java)
@@ -93,21 +102,22 @@ class ForegroundServiceDeviceTest {
     private suspend fun download(channel: SecureChannel) {
         val file = File(Environment.getExternalStorageDirectory(), "OrbynxTransferTest.bin")
         if (!app.files.isAllowed()) {
-            channel.send(PeerMessage.Download(FileDownloadRequest(1, file.name)))
-            assertEquals(PeerMessage.DownloadFailed(FileDownloadFailure(1, FileDownloadFailure.Reason.NO_ACCESS)), channel.receive(5_000))
+            channel.send(peerMessage { downloadFile = fileDownloadRequest(1, file.name) })
+            assertEquals(peerMessage { downloadFailed = fileDownloadFailure(1, FileDownloadFailure.Reason.REASON_NO_ACCESS) }, channel.receive(5_000))
             return
         }
         val content = Random(1).nextBytes(20_000_000)
         file.writeBytes(content)
         try {
-            channel.send(PeerMessage.Download(FileDownloadRequest(1, file.name)))
-            assertEquals(content.size.toLong(), (channel.receive(5_000) as PeerMessage.Start).start.size)
+            channel.send(peerMessage { downloadFile = fileDownloadRequest(1, file.name) })
+            assertEquals(content.size.toLong(), channel.receive(5_000).fileStart.size)
             val received = ByteArrayOutputStream(content.size)
             var wasAwake = false
             while (true) {
                 val message = channel.receive(5_000)
-                if (message == PeerMessage.End(1)) break
-                received.write((message as PeerMessage.Data).data.bytes)
+                if (message == fileEnded(1)) break
+                assertTrue("${message.contentCase}", message.hasFileData())
+                message.fileData.content.writeTo(received)
                 if (!wasAwake) wasAwake = holdsWakeLock()
             }
             assertTrue(content.contentEquals(received.toByteArray()))
@@ -123,21 +133,21 @@ class ForegroundServiceDeviceTest {
         FakeChat.prepare()
         FakeChat.send(FakeChatApp.CANCEL)
         FakeChat.allowListener(app, true)
-        channel.send(PeerMessage.Subscribe(listOf(Topic.NOTIFICATIONS)))
-        while ((channel.receive(20_000) as? PeerMessage.NotificationsSynced)?.sync?.access != true) Unit
+        channel.send(subscribed(Subscribe.Topic.TOPIC_NOTIFICATIONS))
+        while (!channel.receive(20_000).notificationSync.access) { }
         FakeChat.send(FakeChatApp.POST, "Are you there?")
         suspend fun next(messages: Int): PhoneNotification {
-            while (true) FakeChat.notificationIn(channel.receive(10_000))?.takeIf { it.messages.size == messages }?.let { return it }
+            while (true) FakeChat.notificationIn(channel.receive(10_000))?.takeIf { it.messagesCount == messages }?.let { return it }
         }
         val chat = next(messages = 1)
-        val reply = chat.actions.single { it.kind == PhoneNotification.Action.Kind.REPLY }
-        channel.send(PeerMessage.Command(NotificationCommand.Press(1, chat.id, chat.revision, reply.id, "Yes")))
-        assertEquals("Yes", next(messages = 2).messages.last().text)
-        channel.send(PeerMessage.LoadImage(ImageRequest(chat.app.icon!!)))
-        while (true) if ((channel.receive(5_000) as? PeerMessage.Image ?: continue).image.png != null) break
-        channel.send(PeerMessage.Command(NotificationCommand.Clear(2, listOf(chat.id))))
-        while (true) if (chat.id in ((channel.receive(5_000) as? PeerMessage.NotificationsRemoved)?.ids ?: continue)) break
-        channel.send(PeerMessage.Subscribe(emptyList()))
+        val reply = chat.actionsList.single { it.kind == PhoneNotification.Action.Kind.KIND_REPLY }
+        channel.send(peerMessage { pressNotification = pressNotification(1, chat.id, chat.revision, reply.id, "Yes") })
+        assertEquals("Yes", next(messages = 2).messagesList.last().text)
+        channel.send(peerMessage { loadImage = imageRequest(chat.app.icon) })
+        while (!channel.receive(5_000).image.hasPng()) { }
+        channel.send(peerMessage { dismissNotifications = dismissNotifications(2, listOf(chat.id)) })
+        while (chat.id !in channel.receive(5_000).notificationsRemoved.idsList) { }
+        channel.send(subscribed())
     }
 
     private fun holdsWakeLock() = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("dumpsys power"))
@@ -160,25 +170,23 @@ class ForegroundServiceDeviceTest {
                 val phone = app.identity.loadOrCreate()
                 val port = findPort(PhoneAnnouncer.serviceName(phone.fingerprint))
                 val channel = SecureChannel.initiate(TCPConnection("127.0.0.1", port), macKey, phone.publicKey)
-                channel.send(PeerMessage.Hello(mac))
-                assertTrue(channel.receive(5_000) is PeerMessage.Hello)
-                channel.send(PeerMessage.Ping)
-                assertEquals(PeerMessage.Pong, channel.receive(5_000))
-                channel.send(PeerMessage.Subscribe(listOf(Topic.BATTERY)))
-                assertTrue(channel.receive(5_000) is PeerMessage.Battery)
-                channel.send(PeerMessage.Subscribe(emptyList()))
-                channel.send(PeerMessage.ListFiles(FileListRequest(7, "", PageRequest(50))))
-                when (val answer = channel.receive(5_000)) {
-                    is PeerMessage.Files -> assertEquals(7, answer.list.id)
-                    is PeerMessage.FilesFailed -> assertEquals(FileListFailure(7, FileListFailure.Reason.NO_ACCESS), answer.failure)
-                    else -> throw AssertionError("$answer")
-                }
+                channel.send(peerMessage { hello = mac })
+                assertTrue(channel.receive(5_000).hasHello())
+                channel.send(PING)
+                assertEquals(PONG, channel.receive(5_000))
+                channel.send(subscribed(Subscribe.Topic.TOPIC_BATTERY))
+                assertTrue(channel.receive(5_000).hasBattery())
+                channel.send(subscribed())
+                channel.send(peerMessage { listFiles = fileListRequest(7, "", pageRequest(50)) })
+                val answer = channel.receive(5_000)
+                if (answer.hasFiles()) assertEquals(7, answer.files.id)
+                else assertEquals(fileListFailure(7, FileListFailure.Reason.REASON_NO_ACCESS), answer.filesFailed)
                 download(channel)
                 useNotifications(channel)
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
-                assertEquals(PeerMessage.NotLinked, channel.receive(5_000))
+                assertEquals(NOT_LINKED, channel.receive(5_000))
                 waitUntil { foregroundServices().isEmpty() && notificationTitles().isEmpty() }
 
                 // Linking again starts them again.

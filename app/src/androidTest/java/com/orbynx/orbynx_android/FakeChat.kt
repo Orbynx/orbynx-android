@@ -6,8 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.notificationPostedOrNull
 
 /** Controls the [FakeChatApp] and "Notification access" from a test. */
 object FakeChat {
@@ -33,5 +34,5 @@ object FakeChat {
 
     /** The notification of the fake app in [message], or `null`: the phone has others too. */
     fun notificationIn(message: PeerMessage) =
-        (message as? PeerMessage.NotificationPosted)?.notification?.takeIf { it.app.id == packageName }
+        message.notificationPostedOrNull?.takeIf { it.app.id == packageName }
 }

@@ -1,16 +1,25 @@
 package com.orbynx.orbynx_android.pairing
 
-import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.RejectReason
+import com.orbynx.orbynx_android.communication.PAIR_ACCEPT
+import com.orbynx.orbynx_android.communication.PAIR_CONFIRM
+import com.orbynx.orbynx_android.communication.PAIR_STORED
+import com.orbynx.orbynx_android.communication.PING
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.deviceDescription
+import com.orbynx.orbynx_android.communication.pairRejected
+import com.orbynx.orbynx_android.communication.pairRequested
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.pairing.PairingPayloadTest.Companion.GOLDEN
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.PairReject
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.peerMessage
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -27,10 +36,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairingServiceTest {
-    private val mac = DeviceDescription("mac-1", " Studio ", "Mac15,3", "macOS 27.2", "computer")
-    private val phone = DeviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", "phone")
+    private val mac = deviceDescription("mac-1", " Studio ", "Mac15,3", "macOS 27.2", DeviceDescription.Kind.KIND_COMPUTER)
+    private val phone = deviceDescription("phone-1", "Pixel", "Google Pixel", "Android 17", DeviceDescription.Kind.KIND_PHONE)
     private val sessionId = UUID.fromString("6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b")
-    private val request = PeerMessage.PairRequest(sessionId, phone)
+    private val request = pairRequested(sessionId, phone)
     private val dao = FakeTrustedMacDao()
     private var channel = FakeMessageChannel()
     private var dialled = 0
@@ -58,7 +67,7 @@ class PairingServiceTest {
     /** Up to the point where both screens show the digits. */
     private suspend fun CoroutineScope.compare(): Job {
         val job = launch { service.connect(GOLDEN) }
-        channel.says(PeerMessage.PairDetails(mac))
+        channel.says(peerMessage { pairDetails = mac })
         assertEquals(PairingState.Confirm("Studio", "048291"), state<PairingState.Confirm>())
         return job
     }
@@ -78,11 +87,11 @@ class PairingServiceTest {
         assertEquals(listOf<PeerMessage>(request), channel.sent.value)
         service.decide(true)
         state<PairingState.WaitingForMac>()
-        channel.sent.first { it.last() == PeerMessage.PairConfirm }
+        channel.sent.first { it.last() == PAIR_CONFIRM }
         assertTrue(dao.rows.value.isEmpty())
 
-        channel.says(PeerMessage.PairAccept)
-        channel.sent.first { it.last() == PeerMessage.PairStored }
+        channel.says(PAIR_ACCEPT)
+        channel.sent.first { it.last() == PAIR_STORED }
         val saved = dao.rows.value.single()
         assertEquals(listOf("mac-1", "Studio", "Mac15,3", "macOS 27.2"), listOf(saved.id, saved.name, saved.model, saved.operatingSystem))
         assertEquals(channel.remotePublicKey.toHexString(), saved.publicKey.toHexString())
@@ -91,7 +100,7 @@ class PairingServiceTest {
         channel.hangsUp()
         job.join()
         assertEquals(PairingState.Linked("Studio"), service.state.value)
-        assertEquals(listOf(request, PeerMessage.PairConfirm, PeerMessage.PairStored), channel.sent.value)
+        assertEquals(listOf(request, PAIR_CONFIRM, PAIR_STORED), channel.sent.value)
         assertTrue(channel.closed)
     }
 
@@ -100,7 +109,7 @@ class PairingServiceTest {
             channel = FakeMessageChannel()
             service.reset()
             val job = confirm()
-            channel.says(PeerMessage.PairAccept)
+            channel.says(PAIR_ACCEPT)
             channel.hangsUp()
             job.join()
             assertEquals(PairingState.Linked("Studio"), service.state.value)
@@ -112,7 +121,7 @@ class PairingServiceTest {
 
     @Test fun theMacCannotSkipThisPhonesUser() = test {
         val job = compare()
-        channel.says(PeerMessage.PairAccept)
+        channel.says(PAIR_ACCEPT)
         job.join()
         assertTrue(assertFailed<PairingError.Channel>().cause is SecureChannelError.UnexpectedMessage)
         service.decide(true)
@@ -125,7 +134,7 @@ class PairingServiceTest {
         val job = launch { service.connect(GOLDEN) }
         state<PairingState.Connecting>()
         service.decide(true)
-        channel.says(PeerMessage.PairDetails(mac))
+        channel.says(peerMessage { pairDetails = mac })
         state<PairingState.Confirm>()
         repeat(20) { kotlinx.coroutines.yield() }
         assertTrue(service.state.value is PairingState.Confirm)
@@ -137,13 +146,13 @@ class PairingServiceTest {
         service.decide(false)
         job.join()
         assertFailed<PairingError.Declined>()
-        assertEquals(PeerMessage.PairReject(RejectReason.DECLINED), channel.sent.value.last())
+        assertEquals(pairRejected(PairReject.Reason.REASON_DECLINED), channel.sent.value.last())
         assertTrue(dao.rows.value.isEmpty())
         assertTrue(channel.closed)
     }
 
     @Test fun decliningWorksWhenTheMacIsGone() = test {
-        channel.failsToSend = PeerMessage.PairReject(RejectReason.DECLINED)
+        channel.failsToSend = pairRejected(PairReject.Reason.REASON_DECLINED)
         val job = compare()
         service.decide(false)
         job.join()
@@ -165,26 +174,31 @@ class PairingServiceTest {
                 assertTrue(dao.rows.value.isEmpty())
                 return state<PairingState.Failed>().error
             }
-            assertTrue(endsWith { channel.says(PeerMessage.PairReject(RejectReason.DECLINED)) } is PairingError.Declined)
-            assertTrue(endsWith { channel.says(PeerMessage.PairReject(RejectReason.EXPIRED)) } is PairingError.ExpiredCode)
-            assertTrue(endsWith { channel.says(PeerMessage.PairReject(RejectReason.REFUSED)) } is PairingError.Refused)
+            assertTrue(endsWith { channel.says(pairRejected(PairReject.Reason.REASON_DECLINED)) } is PairingError.Declined)
+            assertTrue(endsWith { channel.says(pairRejected(PairReject.Reason.REASON_EXPIRED)) } is PairingError.ExpiredCode)
+            assertTrue(endsWith { channel.says(pairRejected(PairReject.Reason.REASON_REFUSED)) } is PairingError.Refused)
+            // From a newer Mac, or without a reason.
+            val unknown = PairReject.newBuilder().setReasonValue(99).build()
+            for (reject in listOf(unknown, PairReject.getDefaultInstance())) {
+                assertTrue(endsWith { channel.says(peerMessage { pairReject = reject }) } is PairingError.Refused)
+            }
             assertTrue(endsWith { channel.hangsUp() } is PairingError.Network)
-            assertTrue(endsWith { channel.says(PeerMessage.PairConfirm) } is PairingError.Channel)
+            assertTrue(endsWith { channel.says(PAIR_CONFIRM) } is PairingError.Channel)
         }
     }
 
     /** The user taps just as the Mac's session expires: the reason must survive. */
     @Test fun theReasonIsShownWhenConfirmingTooLate() = test {
-        channel.failsToSend = PeerMessage.PairConfirm
+        channel.failsToSend = PAIR_CONFIRM
         val job = compare()
         service.decide(true)
-        channel.says(PeerMessage.PairReject(RejectReason.EXPIRED))
+        channel.says(pairRejected(PairReject.Reason.REASON_EXPIRED))
         job.join()
         assertFailed<PairingError.ExpiredCode>()
     }
 
     @Test fun theMacRefusesTheRequest() = test {
-        channel.says(PeerMessage.PairReject(RejectReason.EXPIRED))
+        channel.says(pairRejected(PairReject.Reason.REASON_EXPIRED))
         service.connect(GOLDEN)
         assertFailed<PairingError.ExpiredCode>()
         assertTrue(channel.closed)
@@ -194,24 +208,24 @@ class PairingServiceTest {
 
     @Test fun aMacThatDidNotSaveThisPhoneIsReported() = test {
         val endings = listOf<suspend () -> Unit>(
-            { channel.says(PeerMessage.PairReject(RejectReason.EXPIRED)) },
+            { channel.says(pairRejected(PairReject.Reason.REASON_EXPIRED)) },
             { channel.hangsUp(NetworkError.TimedOut()) },
         )
         for (end in endings) {
             channel = FakeMessageChannel()
             service.reset()
             val job = confirm()
-            channel.says(PeerMessage.PairAccept)
-            channel.sent.first { it.last() == PeerMessage.PairStored }
+            channel.says(PAIR_ACCEPT)
+            channel.sent.first { it.last() == PAIR_STORED }
             end()
             job.join()
             assertFailed<PairingError.NotFinished>()
             assertEquals("scanning again repairs it", 1, dao.rows.value.size)
         }
-        channel = FakeMessageChannel().apply { failsToSend = PeerMessage.PairStored }
+        channel = FakeMessageChannel().apply { failsToSend = PAIR_STORED }
         service.reset()
         val job = confirm()
-        channel.says(PeerMessage.PairAccept)
+        channel.says(PAIR_ACCEPT)
         job.join()
         assertFailed<PairingError.NotFinished>()
     }
@@ -219,10 +233,10 @@ class PairingServiceTest {
     @Test fun aMacThatCannotBeSavedIsNotTold() = test {
         dao.beforeInsert = { error("disk full") }
         val job = confirm()
-        channel.says(PeerMessage.PairAccept)
+        channel.says(PAIR_ACCEPT)
         job.join()
         assertFailed<PairingError.Storage>()
-        assertEquals(PeerMessage.PairConfirm, channel.sent.value.last())
+        assertEquals(PAIR_CONFIRM, channel.sent.value.last())
         assertTrue(channel.closed)
     }
 
@@ -230,17 +244,17 @@ class PairingServiceTest {
 
     @Test fun aChangedIdentityIsRefusedBeforeAsking() = test {
         DeviceStorageManager(dao).trust(mac, ByteArray(32) { 1 })
-        channel.says(PeerMessage.PairDetails(mac))
+        channel.says(peerMessage { pairDetails = mac })
         service.connect(GOLDEN)
         assertFailed<PairingError.Conflict>()
-        assertEquals(listOf(request, PeerMessage.PairReject(RejectReason.REFUSED)), channel.sent.value)
+        assertEquals(listOf(request, pairRejected(PairReject.Reason.REASON_REFUSED)), channel.sent.value)
         assertEquals(1, dao.rows.value.single().publicKey[0].toInt())
     }
 
     @Test fun invalidDetailsAreRefused() = test {
-        for (device in listOf(mac.copy(kind = "phone"), mac.copy(name = " "), mac.copy(id = "a b"), mac.copy(os = "a\u202Eb"))) {
+        for (device in listOf(mac.copy { kind = DeviceDescription.Kind.KIND_PHONE }, mac.copy { clearKind() }, DeviceDescription.getDefaultInstance(), mac.copy { name = " " }, mac.copy { id = "a b" }, mac.copy { os = "a\u202Eb" })) {
             channel = FakeMessageChannel()
-            channel.says(PeerMessage.PairDetails(device))
+            channel.says(peerMessage { pairDetails = device })
             service.connect(GOLDEN)
             assertFailed<PairingError.Channel>()
             assertTrue(channel.closed)
@@ -248,7 +262,7 @@ class PairingServiceTest {
     }
 
     @Test fun messagesOutOfOrderAreRefused() = test {
-        channel.says(PeerMessage.PairAccept)
+        channel.says(PAIR_ACCEPT)
         service.connect(GOLDEN)
         assertFailed<PairingError.Channel>()
         assertTrue(dao.rows.value.isEmpty())
@@ -256,7 +270,7 @@ class PairingServiceTest {
 
     @Test fun sessionMessagesAreRefusedWhilePairing() = test {
         val job = compare()
-        channel.says(PeerMessage.Ping)
+        channel.says(PING)
         job.join()
         assertTrue(assertFailed<PairingError.Channel>().cause is SecureChannelError.UnexpectedMessage)
         assertTrue(dao.rows.value.isEmpty())
@@ -311,7 +325,7 @@ class PairingServiceTest {
             mayFinish.await()
         }
         val job = confirm()
-        channel.says(PeerMessage.PairAccept)
+        channel.says(PAIR_ACCEPT)
         saving.await()
         job.cancel()
         service.reset()
@@ -319,7 +333,7 @@ class PairingServiceTest {
         mayFinish.complete(Unit)
         job.join()
         assertEquals(1, dao.rows.value.size)
-        assertEquals(PeerMessage.PairStored, channel.sent.value.last())
+        assertEquals(PAIR_STORED, channel.sent.value.last())
         assertTrue(channel.closed)
         assertEquals(PairingState.Idle, service.state.value)
     }

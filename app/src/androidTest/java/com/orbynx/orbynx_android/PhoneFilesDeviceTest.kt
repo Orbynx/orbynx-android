@@ -6,11 +6,13 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
-import com.orbynx.orbynx_android.communication.FileEntry
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListRequest
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.fileListFailure
+import com.orbynx.orbynx_android.communication.fileListRequest
+import com.orbynx.orbynx_android.communication.page
+import com.orbynx.orbynx_android.communication.pageRequest
+import com.orbynx.protocol.FileEntry
+import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.peerMessage
 import java.io.File
 import kotlin.time.measureTime
 import org.junit.After
@@ -41,9 +43,9 @@ class PhoneFilesDeviceTest {
     }
 
     private fun list(path: String, limit: Int = 200, cursor: String? = null) =
-        app.files.list(FileListRequest(1, path, PageRequest(limit, cursor)))
+        app.files.list(fileListRequest(1, path, pageRequest(limit, cursor)))
 
-    private fun page(path: String, limit: Int = 200, cursor: String? = null) = (list(path, limit, cursor) as PeerMessage.Files).list.page
+    private fun page(path: String, limit: Int = 200, cursor: String? = null) = list(path, limit, cursor).files.page
 
     @Test fun theTopOfTheStorageIsListed() {
         val names = page("").items.map { it.name }
@@ -52,20 +54,20 @@ class PhoneFilesDeviceTest {
 
     @Test fun androidKnowsTheTypes() {
         for (name in listOf("a.JPG", "b.pdf", "c.apk", "d.unknown", "e")) File(folder, name).writeText("12")
-        val types = page(folder.name).items.associate { it.name to it.type }
+        val types = page(folder.name).items.associate { it.name to it.type.ifEmpty { null } }
         assertEquals(
             mapOf("a.JPG" to "image/jpeg", "b.pdf" to "application/pdf", "c.apk" to "application/vnd.android.package-archive", "d.unknown" to null, "e" to null),
             types,
         )
         assertEquals(5, page("").items.single { it.name == folder.name }.items)
-        assertTrue(page(folder.name).items.all { it.kind == FileEntry.Kind.FILE && it.size == 2L })
+        assertTrue(page(folder.name).items.all { it.kind == FileEntry.Kind.KIND_FILE && it.size == 2L })
     }
 
     /** Android keeps the data of other apps to itself, whatever the user allows. */
     @Test fun theDataOfOtherAppsIsUnreadable() {
         val answer = list("Android/data")
-        Log.i("PhoneFilesDeviceTest", "Android/data: $answer")
-        assertTrue(answer is PeerMessage.Files || answer == PeerMessage.FilesFailed(FileListFailure(1, FileListFailure.Reason.UNREADABLE)))
+        Log.i("PhoneFilesDeviceTest", "Android/data: ${answer.contentCase}")
+        assertTrue(answer.hasFiles() || answer == peerMessage { filesFailed = fileListFailure(1, FileListFailure.Reason.REASON_UNREADABLE) })
     }
 
     @Test fun aLargeFolderIsQuick() {

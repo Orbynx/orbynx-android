@@ -1,15 +1,21 @@
 package com.orbynx.orbynx_android.pairing
 
-import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.MessageChannel
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.RejectReason
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.isValid
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageError
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.orbynx_android.shared.NetworkError
+import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.PairReject
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PeerMessage.ContentCase
+import com.orbynx.protocol.empty
+import com.orbynx.protocol.pairReject
+import com.orbynx.protocol.pairRequest
+import com.orbynx.protocol.peerMessage
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -67,11 +73,11 @@ sealed interface PairingState {
  * the Mac's `PairingExchange`:
  *
  *     Noise handshake, then encrypted:
- *     phone → PairRequest    the session id proves that the phone saw the code
- *     Mac   → PairDetails    both screens show the six digits
- *     phone → PairConfirm    this phone's user approved
- *     Mac   → PairAccept     both users approved in time; the phone saves the Mac
- *     phone → PairStored     the Mac saves the phone, then hangs up
+ *     phone → pairRequest    the session id proves that the phone saw the code
+ *     Mac   → pairDetails    both screens show the six digits
+ *     phone → pairConfirm    this phone's user approved
+ *     Mac   → pairAccept     both users approved in time; the phone saves the Mac
+ *     phone → pairStored     the Mac saves the phone, then hangs up
  *
  * Nothing is saved unless this phone's user confirmed the digits. Call
  * everything on the main thread.
@@ -119,13 +125,18 @@ class PairingService(
         _state.value = PairingState.Connecting(session.host)
         val channel = openChannel(session)
         try {
-            channel.send(PeerMessage.PairRequest(session.sessionId, withContext(Dispatchers.IO) { describeThisPhone() }))
-            val mac = channel.expect<PeerMessage.PairDetails>(STEP_MILLIS).device
-            if (!mac.isValid(expectedKind = "computer")) throw SecureChannelError.UnexpectedMessage()
+            val phone = withContext(Dispatchers.IO) { describeThisPhone() }
+            val request = pairRequest {
+                sessionId = session.sessionId.toString()
+                device = phone
+            }
+            channel.send(peerMessage { pairRequest = request })
+            val mac = channel.expect(ContentCase.PAIR_DETAILS, STEP_MILLIS).pairDetails
+            if (!mac.isValid(expectedKind = DeviceDescription.Kind.KIND_COMPUTER)) throw SecureChannelError.UnexpectedMessage()
             try {
                 devices.checkCanTrust(mac.id, channel.remotePublicKey)
             } catch (e: DeviceStorageError) {
-                channel.tell(PeerMessage.PairReject(RejectReason.REFUSED))
+                channel.tell(reject(PairReject.Reason.REASON_REFUSED))
                 throw e
             }
             awaitBothUsers(mac.name.trim(), channel, decision)
@@ -141,7 +152,7 @@ class PairingService(
      * declines, the session expires or the connection ends.
      */
     private suspend fun awaitBothUsers(macName: String, channel: MessageChannel, decision: Deferred<Boolean>) = coroutineScope {
-        val accepted = async { channel.expect<PeerMessage.PairAccept>(APPROVAL_MILLIS) }
+        val accepted = async { channel.expect(ContentCase.PAIR_ACCEPT, APPROVAL_MILLIS) }
         _state.value = PairingState.Confirm(macName, channel.verificationCode)
         val codesMatch = select {
             // First, so that an early answer never counts as this user's approval.
@@ -149,11 +160,11 @@ class PairingService(
             decision.onAwait { it }
         }
         if (!codesMatch) {
-            channel.tell(PeerMessage.PairReject(RejectReason.DECLINED))
+            channel.tell(reject(PairReject.Reason.REASON_DECLINED))
             throw PairingError.Declined()
         }
         _state.value = PairingState.WaitingForMac(macName, channel.verificationCode)
-        channel.tell(PeerMessage.PairConfirm)
+        channel.tell(peerMessage { pairConfirm = empty { } })
         accepted.await()
     }
 
@@ -163,7 +174,7 @@ class PairingService(
         val saved = withContext(NonCancellable) {
             val saved = devices.trust(mac, channel.remotePublicKey)
             try {
-                channel.send(PeerMessage.PairStored)
+                channel.send(peerMessage { pairStored = empty { } })
             } catch (_: NetworkError) {
                 throw PairingError.NotFinished()
             }
@@ -189,16 +200,20 @@ class PairingService(
         }
     }
 
-    private suspend inline fun <reified T : PeerMessage> MessageChannel.expect(timeoutMillis: Long): T =
-        when (val message = receive(timeoutMillis)) {
-            is T -> message
-            is PeerMessage.PairReject -> throw when (message.reason) {
-                RejectReason.EXPIRED -> PairingError.ExpiredCode()
-                RejectReason.DECLINED -> PairingError.Declined()
-                RejectReason.REFUSED -> PairingError.Refused()
+    private fun reject(why: PairReject.Reason): PeerMessage = peerMessage { pairReject = pairReject { reason = why } }
+
+    private suspend fun MessageChannel.expect(content: ContentCase, timeoutMillis: Long): PeerMessage {
+        val message = receive(timeoutMillis)
+        return when (message.contentCase) {
+            content -> message
+            ContentCase.PAIR_REJECT -> throw when (message.pairReject.reason) {
+                PairReject.Reason.REASON_EXPIRED -> PairingError.ExpiredCode()
+                PairReject.Reason.REASON_DECLINED -> PairingError.Declined()
+                else -> PairingError.Refused() // Also a reason that this version doesn't know.
             }
             else -> throw SecureChannelError.UnexpectedMessage()
         }
+    }
 
     private fun pairingError(e: Exception): PairingError = when (e) {
         is PairingError -> e

@@ -1,19 +1,25 @@
 package com.orbynx.orbynx_android.files
 
-import com.orbynx.orbynx_android.communication.FileData
-import com.orbynx.orbynx_android.communication.FileDownloadFailure
-import com.orbynx.orbynx_android.communication.FileDownloadRequest
-import com.orbynx.orbynx_android.communication.FileEntry
-import com.orbynx.orbynx_android.communication.FileList
-import com.orbynx.orbynx_android.communication.FileListFailure
-import com.orbynx.orbynx_android.communication.FileListFailure.Reason
-import com.orbynx.orbynx_android.communication.FileListRequest
-import com.orbynx.orbynx_android.communication.FileStart
+import com.google.protobuf.UnsafeByteOperations
+import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.Page
-import com.orbynx.orbynx_android.communication.PageRequest
-import com.orbynx.orbynx_android.communication.PeerMessage
-import com.orbynx.orbynx_android.communication.encodedSize
+import com.orbynx.orbynx_android.communication.cursorOrNull
+import com.orbynx.orbynx_android.communication.filesMessage
 import com.orbynx.orbynx_android.communication.firstPage
+import com.orbynx.orbynx_android.communication.listFailed
+import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileDownloadRequest
+import com.orbynx.protocol.FileEntry
+import com.orbynx.protocol.FileListFailure.Reason
+import com.orbynx.protocol.FileListRequest
+import com.orbynx.protocol.PageRequest
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.fileData
+import com.orbynx.protocol.fileDownloadFailure
+import com.orbynx.protocol.fileEnd
+import com.orbynx.protocol.fileEntry
+import com.orbynx.protocol.fileStart
+import com.orbynx.protocol.peerMessage
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -45,56 +51,64 @@ class PhoneFiles(
     /** The MIME type for a lowercase file name extension. */
     private val mimeType: (String) -> String?,
 ) {
-    /** Blocking. Always has an answer: [PeerMessage.Files] or [PeerMessage.FilesFailed]. */
+    /** Blocking. Always has an answer: `files` or `filesFailed`. */
     fun list(request: FileListRequest): PeerMessage = try {
-        if (!isAllowed()) throw Failure(Reason.NO_ACCESS)
-        PeerMessage.Files(FileList(request.id, page(locate(request.path), request.page)))
+        if (!isAllowed()) throw Failure(Reason.REASON_NO_ACCESS)
+        filesMessage(request.id, page(locate(request.path), request.page))
     } catch (e: Failure) {
-        PeerMessage.FilesFailed(FileListFailure(request.id, e.reason))
+        listFailed(request.id, e.reason)
     } catch (_: IOException) {
-        PeerMessage.FilesFailed(FileListFailure(request.id, Reason.UNREADABLE))
+        listFailed(request.id, Reason.REASON_UNREADABLE)
     } catch (_: SecurityException) {
-        PeerMessage.FilesFailed(FileListFailure(request.id, Reason.UNREADABLE))
+        listFailed(request.id, Reason.REASON_UNREADABLE)
     }
 
     /**
      * The whole answer to a [FileDownloadRequest], read while it is collected.
-     * It never fails: the last message is [PeerMessage.End] or
-     * [PeerMessage.DownloadFailed].
+     * It never fails: the last message is `fileEnd` or `downloadFailed`.
      */
     fun read(request: FileDownloadRequest): Flow<PeerMessage> = flow {
         try {
-            if (!isAllowed()) throw Failure(Reason.NO_ACCESS)
+            if (!isAllowed()) throw Failure(Reason.REASON_NO_ACCESS)
             sendContent(request)
-            emit(PeerMessage.End(request.id))
+            emit(peerMessage { fileEnd = fileEnd { id = request.id } })
         } catch (e: Failure) {
-            emit(PeerMessage.DownloadFailed(FileDownloadFailure(request.id, downloadReason(e.reason))))
+            emit(downloadFailed(request.id, downloadReason(e.reason)))
         } catch (_: Changed) {
-            emit(PeerMessage.DownloadFailed(FileDownloadFailure(request.id, FileDownloadFailure.Reason.CHANGED)))
+            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_CHANGED))
         } catch (_: IOException) {
-            emit(PeerMessage.DownloadFailed(FileDownloadFailure(request.id, FileDownloadFailure.Reason.UNREADABLE)))
+            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_UNREADABLE))
         } catch (_: SecurityException) {
-            emit(PeerMessage.DownloadFailed(FileDownloadFailure(request.id, FileDownloadFailure.Reason.UNREADABLE)))
+            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_UNREADABLE))
         }
         // Reads a little ahead, so that the network never waits for the disk.
     }.buffer(READ_AHEAD).flowOn(Dispatchers.IO)
 
     private suspend fun FlowCollector<PeerMessage>.sendContent(request: FileDownloadRequest) {
         val file = locate(request.path)
-        if (!file.isFile) throw Failure(Reason.NOT_FOUND)
-        FileChannel.open(file.toPath(), StandardOpenOption.READ).use { content ->
+        if (!file.isFile) throw Failure(Reason.REASON_NOT_FOUND)
+        FileChannel.open(file.toPath(), StandardOpenOption.READ).use { source ->
             val version = Version(file)
             if (request.offset !in 0..version.size) throw Changed()
-            emit(PeerMessage.Start(FileStart(request.id, version.size, maxOf(0, version.modified.toMillis() / 1000))))
+            val start = fileStart {
+                id = request.id
+                size = version.size
+                modified = maxOf(0, version.modified.toMillis() / 1000)
+            }
+            emit(peerMessage { fileStart = start })
             var position = request.offset
             while (position < version.size) {
-                val bytes = ByteBuffer.allocate(minOf(FileData.CHUNK_LENGTH.toLong(), version.size - position).toInt())
+                val bytes = ByteBuffer.allocate(minOf(FileLimits.CHUNK_LENGTH.toLong(), version.size - position).toInt())
                 while (bytes.hasRemaining()) {
-                    val count = content.read(bytes, position)
+                    val count = source.read(bytes, position)
                     if (count < 0) throw Changed()
                     position += count
                 }
-                emit(PeerMessage.Data(FileData(request.id, bytes.array())))
+                val part = fileData {
+                    id = request.id
+                    content = UnsafeByteOperations.unsafeWrap(bytes.array()) // Not copied: nothing writes to it any more.
+                }
+                emit(peerMessage { fileData = part })
             }
             // Otherwise the Mac could have one half of the old file and one of the new.
             if (!file.isFile || Version(file) != version) throw Changed()
@@ -112,29 +126,36 @@ class PhoneFiles(
     private class Changed : Exception()
 
     private fun downloadReason(reason: Reason) = when (reason) {
-        Reason.NO_ACCESS -> FileDownloadFailure.Reason.NO_ACCESS
-        Reason.NOT_FOUND -> FileDownloadFailure.Reason.NOT_FOUND
-        Reason.UNREADABLE -> FileDownloadFailure.Reason.UNREADABLE
+        Reason.REASON_NO_ACCESS -> FileDownloadFailure.Reason.REASON_NO_ACCESS
+        Reason.REASON_NOT_FOUND -> FileDownloadFailure.Reason.REASON_NOT_FOUND
+        else -> FileDownloadFailure.Reason.REASON_UNREADABLE
+    }
+
+    private fun downloadFailed(request: Int, why: FileDownloadFailure.Reason): PeerMessage = peerMessage {
+        downloadFailed = fileDownloadFailure {
+            id = request
+            reason = why
+        }
     }
 
     /** The path comes from the network. It must never reach the app's own files, such as the identity key. */
     private fun locate(path: String): File {
         if (path.isEmpty()) return root
         val parts = path.split('/')
-        if (parts.any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) throw Failure(Reason.NOT_FOUND)
+        if (parts.any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) throw Failure(Reason.REASON_NOT_FOUND)
         val file = File(root, path)
         // Follows links, which could lead out.
-        if (!file.canonicalFile.startsWith(root.canonicalFile)) throw Failure(Reason.NOT_FOUND)
+        if (!file.canonicalFile.startsWith(root.canonicalFile)) throw Failure(Reason.REASON_NOT_FOUND)
         return file
     }
 
     private fun page(folder: File, request: PageRequest): Page<FileEntry> {
-        val after = request.cursor?.let { Position.parse(it) ?: throw Failure(Reason.UNREADABLE) }
-        val names = visibleNames(folder) ?: throw Failure(if (folder.isDirectory) Reason.UNREADABLE else Reason.NOT_FOUND)
+        val after = request.cursorOrNull?.let { Position.parse(it) ?: throw Failure(Reason.REASON_UNREADABLE) }
+        val names = visibleNames(folder) ?: throw Failure(if (folder.isDirectory) Reason.REASON_UNREADABLE else Reason.REASON_NOT_FOUND)
         val children = names.mapNotNull { child(folder, it) }.sortedBy { it.position }
         // By position, not by number: files can come and go between two pages.
         val rest = if (after == null) children else children.filter { it.position > after }
-        return firstPage(rest, request, children.size, FileEntry::encodedSize, { it.position.toString() }, ::entry)
+        return firstPage(rest, request, children.size, { it.position.toString() }, ::entry)
     }
 
     private class Child(val file: File, val attributes: BasicFileAttributes) {
@@ -152,14 +173,16 @@ class PhoneFiles(
         null // A name that is not valid text.
     }
 
-    private fun entry(child: Child): FileEntry {
-        val modified = maxOf(0, child.attributes.lastModifiedTime().toMillis() / 1000)
-        val name = child.position.name
-        return if (child.position.isFile) {
-            val type = name.substringAfterLast('.', "").lowercase().ifEmpty { null }?.let(mimeType)
-            FileEntry(name, FileEntry.Kind.FILE, modified, size = maxOf(0, child.attributes.size()), type = type)
+    private fun entry(child: Child): FileEntry = fileEntry {
+        name = child.position.name
+        modified = maxOf(0, child.attributes.lastModifiedTime().toMillis() / 1000)
+        if (child.position.isFile) {
+            kind = FileEntry.Kind.KIND_FILE
+            size = maxOf(0, child.attributes.size())
+            name.substringAfterLast('.', "").lowercase().ifEmpty { null }?.let(mimeType)?.let { type = it }
         } else {
-            FileEntry(name, FileEntry.Kind.FOLDER, modified, items = visibleNames(child.file)?.size)
+            kind = FileEntry.Kind.KIND_FOLDER
+            visibleNames(child.file)?.let { items = it.size }
         }
     }
 

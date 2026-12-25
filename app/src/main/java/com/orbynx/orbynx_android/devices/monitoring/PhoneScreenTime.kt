@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Process
-import com.orbynx.orbynx_android.communication.ScreenTime
+import com.orbynx.orbynx_android.communication.ScreenTimeLimits
 import com.orbynx.orbynx_android.devices.ThisPhone
+import com.orbynx.protocol.ScreenTime
+import com.orbynx.protocol.screenTime
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +58,7 @@ class PhoneScreenTime(private val context: Context) {
         if (!isAllowed()) return NO_ACCESS
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
-        val firstDay = now.atZone(zone).toLocalDate().minusDays(ScreenTime.DAYS - 1L)
+        val firstDay = now.atZone(zone).toLocalDate().minusDays(ScreenTimeLimits.DAYS - 1L)
         val events = try {
             // `null` until the phone was unlocked once after it started.
             context.getSystemService(UsageStatsManager::class.java)
@@ -68,12 +70,12 @@ class PhoneScreenTime(private val context: Context) {
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY,
         )?.activityInfo?.packageName
         val names = HashMap<String, String>()
-        return ScreenTime(
-            access = true,
-            days = ScreenTimeCalculator(zone).days(
+        return screenTime {
+            access = true
+            days += ScreenTimeCalculator(zone).days(
                 events?.asSequence(ignoring = homeScreen) ?: emptySequence(), firstDay, now,
-            ) { app -> names.getOrPut(app) { name(app) } },
-        )
+            ) { app -> names.getOrPut(app) { name(app) } }
+        }
     }
 
     private fun name(app: String): String {
@@ -82,12 +84,12 @@ class PhoneScreenTime(private val context: Context) {
         } catch (_: PackageManager.NameNotFoundException) {
             null // It was removed, or has no icon in the launcher.
         }
-        return ThisPhone.printable(label, app.take(ScreenTime.MAX_NAME_LENGTH), ScreenTime.MAX_NAME_LENGTH)
+        return ThisPhone.printable(label, app.take(ScreenTimeLimits.MAX_NAME_LENGTH), ScreenTimeLimits.MAX_NAME_LENGTH)
     }
 
     private companion object {
         const val REFRESH_MILLIS = 5 * 60_000L
-        val NO_ACCESS = ScreenTime(access = false, days = emptyList())
+        val NO_ACCESS = screenTime { access = false }
     }
 }
 

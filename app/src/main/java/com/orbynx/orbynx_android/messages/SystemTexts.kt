@@ -10,8 +10,9 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Telephony
 import android.provider.Telephony.Sms
 import androidx.core.content.edit
-import com.orbynx.orbynx_android.communication.Contact
-import com.orbynx.orbynx_android.communication.Text
+import com.orbynx.protocol.PhoneContact
+import com.orbynx.protocol.TextMessage
+import com.orbynx.protocol.phoneContact
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -38,9 +39,9 @@ class SystemTexts(private val context: Context) : TextStore {
             time = row.getLong(3),
             mine = type != Sms.MESSAGE_TYPE_INBOX,
             state = when (type) {
-                Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> Text.State.SENDING
-                Sms.MESSAGE_TYPE_FAILED -> Text.State.FAILED
-                else -> null
+                Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> TextMessage.State.STATE_SENDING
+                Sms.MESSAGE_TYPE_FAILED -> TextMessage.State.STATE_FAILED
+                else -> TextMessage.State.STATE_UNSPECIFIED
             },
             isUnread = type == Sms.MESSAGE_TYPE_INBOX && row.getInt(5) == 0,
         )
@@ -58,13 +59,14 @@ class SystemTexts(private val context: Context) : TextStore {
         return query(Sms.CONTENT_URI, arrayOf(Sms._ID), "${Sms.BODY} LIKE ? ESCAPE '\\'", arrayOf(pattern)) { it.getLong(0) }?.toSet()
     }
 
-    override fun contacts(): List<Contact>? {
+    override fun contacts(): List<PhoneContact>? {
         if (!sharesContacts()) return null
         return query(Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME_PRIMARY, Phone.NUMBER, Phone.TYPE, Phone.LABEL)) { row ->
-            Contact(
-                row.getString(0).orEmpty(), row.getString(1).orEmpty(),
-                Phone.getTypeLabel(context.resources, row.getInt(2), row.getString(3))?.toString(),
-            )
+            phoneContact {
+                name = row.getString(0).orEmpty()
+                number = row.getString(1).orEmpty()
+                Phone.getTypeLabel(context.resources, row.getInt(2), row.getString(3))?.let { type = it.toString() }
+            }
         }
     }
 
