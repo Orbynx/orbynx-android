@@ -13,6 +13,7 @@ import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.FileStart
 import com.orbynx.orbynx_android.communication.ImageRequest
 import com.orbynx.orbynx_android.communication.MessageChannel
+import com.orbynx.orbynx_android.communication.MarkReadRequest
 import com.orbynx.orbynx_android.communication.NotificationCommand
 import com.orbynx.orbynx_android.communication.NotificationImage
 import com.orbynx.orbynx_android.communication.NotificationResult
@@ -447,7 +448,7 @@ class MacSessionsTest {
         channel.says(sendText(1))
         runCurrent()
         assertEquals(1, channel.sent.value.size)
-        val service = launch { sessions.answerTexts({ noTexts((it as PeerMessage.ListTexts).request.id) }, { SendTextResult(it.request, "3") }) }
+        val service = launch { sessions.answerTexts({ noTexts((it as PeerMessage.ListTexts).request.id) }, {}, { SendTextResult(it.request, "3") }) }
         runCurrent()
         repeat(40) {
             channel.says(sendText(2 + it))
@@ -465,7 +466,7 @@ class MacSessionsTest {
     @Test fun aSlowTextHoldsUpOnlyOtherTextsAndTooManyEndTheSession() = test {
         val started = ArrayList<Int>()
         val service = launch {
-            sessions.answerTexts({ noTexts(9) }) {
+            sessions.answerTexts({ noTexts(9) }, {}) {
                 started += it.request
                 awaitCancellation()
             }
@@ -484,13 +485,32 @@ class MacSessionsTest {
     }
 
     @Test fun aTextOutsideTheContractIsNeverSent() = test {
-        val service = launch { sessions.answerTexts({ noTexts(1) }) { error("sent") } }
+        val service = launch { sessions.answerTexts({ noTexts(1) }, {}) { error("sent") } }
         for (to in listOf("", "12", "AD-MYBANK", "+1 555", "*123#", "1".repeat(21))) {
             val (channel, job) = connect()
             channel.says(sendText(1, to))
             job.join()
             assertTrue(to, connected().isEmpty())
         }
+        service.cancel()
+    }
+
+    /** Without this, a conversation that was read on a Mac stays unread. */
+    @Test fun remembersWhatAMacsUserHasSeen() = test {
+        val seen = ArrayList<MarkReadRequest>()
+        val service = launch { sessions.answerTexts({ noTexts(1) }, { seen += it }) { awaitCancellation() } }
+        val (channel, job) = connect()
+        channel.says(sendText(1)) // Waits for the mobile network, and must not hold it up.
+        channel.says(PeerMessage.MarkRead(MarkReadRequest("3", "42")))
+        channel.says(PeerMessage.MarkRead(MarkReadRequest("4", "43")))
+        runCurrent()
+        assertEquals(listOf(MarkReadRequest("3", "42"), MarkReadRequest("4", "43")), seen)
+        assertEquals("it has no answer", 1, channel.sent.value.size)
+
+        channel.says(PeerMessage.MarkRead(MarkReadRequest("3", "")))
+        job.join()
+        assertEquals("outside the contract", 2, seen.size)
+        assertTrue(connected().isEmpty())
         service.cancel()
     }
 

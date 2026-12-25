@@ -89,6 +89,7 @@ class TextService(private val sessions: MacSessions, private val texts: PhoneTex
         launch { sessions.publish(mapOf(Topic.TEXTS to texts.changes().map(PeerMessage::TextsChanged).flowOn(Dispatchers.IO))) }
         sessions.answerTexts(
             list = { withContext(Dispatchers.IO) { texts.answer(it) } },
+            markRead = { withContext(Dispatchers.IO) { texts.markRead(it) } },
             send = { withContext(Dispatchers.IO) { texts.send(it) } },
         )
     }

@@ -11,6 +11,7 @@ import com.orbynx.orbynx_android.communication.NotificationResult
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.PhotoListRequest
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.MarkReadRequest
 import com.orbynx.orbynx_android.communication.SendTextRequest
 import com.orbynx.orbynx_android.communication.SendTextResult
 import com.orbynx.orbynx_android.communication.Thumbnail
@@ -89,6 +90,9 @@ class MacSessions(
 
         /** Pages of the conversations, the texts in one, or the contacts, like [fileRequests]. */
         val textRequests = Channel<PeerMessage>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
+
+        /** What the Mac's user has seen, like [fileRequests]. */
+        val readMarks = Channel<MarkReadRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
 
         /** Texts to send, in the Mac's order. None may get lost. */
         val outgoingTexts = Channel<SendTextRequest>(Channel.UNLIMITED)
@@ -203,6 +207,10 @@ class MacSessions(
                     session.thumbnailRequests.trySend(message.request)
                 }
                 is PeerMessage.ListConversations, is PeerMessage.ListTexts, is PeerMessage.ListContacts -> session.textRequests.trySend(message)
+                is PeerMessage.MarkRead -> {
+                    if (!message.request.isValid) throw SecureChannelError.UnexpectedMessage()
+                    session.readMarks.trySend(message.request)
+                }
                 is PeerMessage.SendText -> {
                     if (!message.request.isValid || session.openOutgoingTexts.incrementAndGet() > SendTextRequest.MAX_OPEN) {
                         throw SecureChannelError.UnexpectedMessage()
@@ -312,17 +320,20 @@ class MacSessions(
 
     /**
      * Answers every connected Mac that asks for conversations, texts or
-     * contacts, and sends the texts that its user writes, one after the other,
-     * until cancelled. [list] and [send] always have an answer. Sending can
+     * contacts, remembers what its user has seen ([markRead]), and sends the
+     * texts that they write, one after the other, until cancelled. [list] and
+     * [send] always have an answer. Sending can
      * take long, so it holds up nothing else. Otherwise the same rules as
      * [publish].
      */
     suspend fun answerTexts(
         list: suspend (PeerMessage) -> PeerMessage,
+        markRead: suspend (MarkReadRequest) -> Unit,
         send: suspend (SendTextRequest) -> SendTextResult,
     ) = forEachSession { session ->
         coroutineScope {
             launch { for (request in session.textRequests) session.channel.send(list(request)) }
+            launch { for (request in session.readMarks) markRead(request) }
             for (request in session.outgoingTexts) {
                 val result = send(request)
                 // Before the answer, because the Mac may send the next one at once.
