@@ -158,7 +158,7 @@ sealed interface PeerMessage {
     /** Phone to Mac. */
     data class Image(val image: NotificationImage) : PeerMessage
 
-    /** Mac to phone: one page of all photos. The phone answers each with [Photos] or [FilesFailed]. */
+    /** Mac to phone: one page of an album, or of all photos. The phone answers each with [Photos] or [FilesFailed]. */
     data class ListPhotos(val request: PhotoListRequest) : PeerMessage
 
     /** Phone to Mac. */
@@ -169,6 +169,12 @@ sealed interface PeerMessage {
 
     /** Phone to Mac. */
     data class Preview(val thumbnail: Thumbnail) : PeerMessage
+
+    /** Mac to phone: one page of the albums. The phone answers each with [Albums] or [FilesFailed]. */
+    data class ListAlbums(val request: AlbumListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Albums(val list: AlbumList) : PeerMessage
 
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
@@ -208,6 +214,8 @@ sealed interface PeerMessage {
         is Photos -> bytes(0x2A, json.encodeToString(list))
         is LoadThumbnail -> bytes(0x2B, json.encodeToString(request))
         is Preview -> bytes(0x2C, thumbnail.id, thumbnail.jpeg)
+        is ListAlbums -> bytes(0x2D, json.encodeToString(request))
+        is Albums -> bytes(0x2E, json.encodeToString(list))
     }
 
     companion object {
@@ -266,6 +274,8 @@ sealed interface PeerMessage {
                     if (data.size < start) throw SecureChannelError.UnexpectedMessage()
                     Preview(Thumbnail(ByteBuffer.wrap(data).getInt(1), data.copyOfRange(start, data.size)))
                 }
+                0x2D -> ListAlbums(json.decodeFromString(body(data)))
+                0x2E -> Albums(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -299,6 +309,9 @@ fun FileEntry.encodedSize(): Int = json.encodeToString(this).encodeToByteArray()
 
 /** How many bytes it takes in a [PhotoList]. */
 fun Photo.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
+
+/** How many bytes it takes in an [AlbumList]. */
+fun PhotoAlbum.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
 
 private fun bytes(type: Byte, body: String = "") = byteArrayOf(type) + body.toByteArray()
 

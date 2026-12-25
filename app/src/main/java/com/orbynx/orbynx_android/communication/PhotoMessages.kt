@@ -1,16 +1,56 @@
 package com.orbynx.orbynx_android.communication
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** A Mac asks for this phone's albums. Shared contract with the Mac. */
+@Serializable
+data class AlbumListRequest(
+    /** Chosen by the Mac, from the same numbers as [FileListRequest.id]. The answer repeats it. */
+    val id: Int,
+    val page: PageRequest,
+)
+
+/** The answer to an [AlbumListRequest], in the order to show them. The other one is a [FileListFailure]. */
+@Serializable
+data class AlbumList(val id: Int, val page: Page<PhotoAlbum>)
+
+/** Some of this phone's photos. One photo can be in several. Private: never log it. */
+@Serializable
+data class PhotoAlbum(
+    /** For [PhotoListRequest.album]. Only the phone knows what it means. */
+    val id: String,
+    val name: String,
+    val kind: Kind,
+    /** How many photos it has. */
+    val count: Int,
+    /** The newest photo. Missing if it has none. */
+    val cover: Photo? = null,
+) {
+    @Serializable
+    enum class Kind {
+        /** All photos. */
+        @SerialName("recents") RECENTS,
+        @SerialName("camera") CAMERA,
+        @SerialName("favorites") FAVORITES,
+        @SerialName("screenshots") SCREENSHOTS,
+
+        /** Any other folder with photos. */
+        @SerialName("folder") FOLDER,
+    }
+}
+
 /**
- * A Mac asks for this phone's photos, from all folders, the newest first.
- * Shared contract with the Mac.
+ * A Mac asks for the photos of one album, the newest first. Shared contract
+ * with the Mac.
  */
 @Serializable
 data class PhotoListRequest(
     /** Chosen by the Mac, from the same numbers as [FileListRequest.id]. The answer repeats it. */
     val id: Int,
     val page: PageRequest,
+    /** [PhotoAlbum.id]. `null` for all photos. */
+    val album: String? = null,
 )
 
 /** The answer to a [PhotoListRequest]. The other one is a [FileListFailure]. */

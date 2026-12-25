@@ -100,7 +100,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x2D to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x2F to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -152,6 +152,7 @@ class PeerMessageTest {
             0x2B to "",
             0x2B to """{"id":1}""",
             0x2C to "", 0x2C to "\u0000\u0000\u0001", // no whole id
+            0x2D to """{"id":1}""", 0x2E to """{"id":1,"page":{"items":[{"id":"a","name":"a","count":1}],"total":1}}""", // an album without its kind
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -288,6 +289,30 @@ class PeerMessageTest {
                 """{"id":10,"page":{"items":[{"id":"42","path":"DCIM/Camera/IMG_2.jpg","taken":1798000001,"size":5000000,"type":"image/jpeg","width":3000,"height":4000},{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}],"next":"1798000000:7","total":240}}""",
             ),
             Triple(PeerMessage.LoadThumbnail(ThumbnailRequest(11, "42")), 0x2B, """{"id":11,"photo":"42"}"""),
+            Triple(
+                PeerMessage.ListPhotos(PhotoListRequest(12, PageRequest(200), "DCIM/Trips")), 0x29,
+                """{"id":12,"page":{"limit":200},"album":"DCIM/Trips"}""",
+            ),
+            Triple(PeerMessage.ListAlbums(AlbumListRequest(13, PageRequest(200, "/camera"))), 0x2D, """{"id":13,"page":{"limit":200,"cursor":"/camera"}}"""),
+            Triple(
+                PeerMessage.Albums(
+                    AlbumList(
+                        13,
+                        Page(
+                            listOf(
+                                PhotoAlbum("/recents", "Recents", PhotoAlbum.Kind.RECENTS, 1204, Photo("7", "Pictures/a.webp", 1_798_000_000, 9)),
+                                PhotoAlbum("/camera", "Camera", PhotoAlbum.Kind.CAMERA, 1, Photo("7", "Pictures/a.webp", 1_798_000_000, 9)),
+                                PhotoAlbum("/favorites", "Favorites", PhotoAlbum.Kind.FAVORITES, 0),
+                                PhotoAlbum("/screenshots", "Screenshots", PhotoAlbum.Kind.SCREENSHOTS, 0),
+                                PhotoAlbum("DCIM/Trips", "Trips", PhotoAlbum.Kind.FOLDER, 0),
+                            ),
+                            "DCIM/Trips", 9,
+                        ),
+                    ),
+                ),
+                0x2E,
+                """{"id":13,"page":{"items":[{"id":"/recents","name":"Recents","kind":"recents","count":1204,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/camera","name":"Camera","kind":"camera","count":1,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/favorites","name":"Favorites","kind":"favorites","count":0},{"id":"/screenshots","name":"Screenshots","kind":"screenshots","count":0},{"id":"DCIM/Trips","name":"Trips","kind":"folder","count":0}],"next":"DCIM/Trips","total":9}}""",
+            ),
         )
     }
 }
