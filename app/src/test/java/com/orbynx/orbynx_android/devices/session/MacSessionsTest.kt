@@ -8,6 +8,7 @@ import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.FileData
 import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileList
+import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListRequest
 import com.orbynx.orbynx_android.communication.FileStart
 import com.orbynx.orbynx_android.communication.ImageRequest
@@ -22,6 +23,9 @@ import com.orbynx.orbynx_android.communication.PhotoList
 import com.orbynx.orbynx_android.communication.PhotoListRequest
 import com.orbynx.orbynx_android.communication.ScreenTime
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.SendTextRequest
+import com.orbynx.orbynx_android.communication.SendTextResult
+import com.orbynx.orbynx_android.communication.TextListRequest
 import com.orbynx.orbynx_android.communication.Thumbnail
 import com.orbynx.orbynx_android.communication.ThumbnailRequest
 import com.orbynx.orbynx_android.communication.Topic
@@ -428,6 +432,66 @@ class MacSessionsTest {
         channel.says(loadThumbnail(19))
         job.join()
         assertTrue(connected().isEmpty())
+    }
+
+    // Texts
+
+    private fun listTexts(id: Int) = PeerMessage.ListTexts(TextListRequest(id, "3", PageRequest(100)))
+    private fun noTexts(id: Int) = PeerMessage.FilesFailed(FileListFailure(id, FileListFailure.Reason.UNREADABLE))
+    private fun sendText(request: Int, to: String = "+15550100") = PeerMessage.SendText(SendTextRequest(request, to, "Hi"))
+    private fun textSent(request: Int) = PeerMessage.TextResult(SendTextResult(request, "3"))
+
+    @Test fun listsAndSendsTexts() = test {
+        val (channel, job) = connect()
+        channel.says(listTexts(1)) // Kept until the service runs, like the next one.
+        channel.says(sendText(1))
+        runCurrent()
+        assertEquals(1, channel.sent.value.size)
+        val service = launch { sessions.answerTexts({ noTexts((it as PeerMessage.ListTexts).request.id) }, { SendTextResult(it.request, "3") }) }
+        runCurrent()
+        repeat(40) {
+            channel.says(sendText(2 + it))
+            runCurrent()
+        }
+        assertEquals(setOf(noTexts(1), textSent(1)), channel.sent.value.drop(1).take(2).toSet())
+        assertEquals((2..41).map(::textSent), channel.sent.value.drop(3))
+        service.cancel()
+        runCurrent()
+        assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    /** Sending waits for the mobile network. */
+    @Test fun aSlowTextHoldsUpOnlyOtherTextsAndTooManyEndTheSession() = test {
+        val started = ArrayList<Int>()
+        val service = launch {
+            sessions.answerTexts({ noTexts(9) }) {
+                started += it.request
+                awaitCancellation()
+            }
+        }
+        val (channel, job) = connect()
+        for (request in 1..SendTextRequest.MAX_OPEN) channel.says(sendText(request))
+        channel.says(listTexts(9))
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(setOf(noTexts(9), PeerMessage.Pong), channel.sent.value.drop(1).toSet())
+        assertEquals("one after the other", listOf(1), started)
+        channel.says(sendText(17))
+        job.join()
+        assertTrue(connected().isEmpty())
+        service.cancel()
+    }
+
+    @Test fun aTextOutsideTheContractIsNeverSent() = test {
+        val service = launch { sessions.answerTexts({ noTexts(1) }) { error("sent") } }
+        for (to in listOf("", "12", "AD-MYBANK", "+1 555", "*123#", "1".repeat(21))) {
+            val (channel, job) = connect()
+            channel.says(sendText(1, to))
+            job.join()
+            assertTrue(to, connected().isEmpty())
+        }
+        service.cancel()
     }
 
     // Notifications

@@ -11,6 +11,8 @@ import com.orbynx.orbynx_android.communication.NotificationResult
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.PhotoListRequest
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.SendTextRequest
+import com.orbynx.orbynx_android.communication.SendTextResult
 import com.orbynx.orbynx_android.communication.Thumbnail
 import com.orbynx.orbynx_android.communication.ThumbnailRequest
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
@@ -84,6 +86,15 @@ class MacSessions(
 
         /** Those without an answer yet. */
         val openThumbnailRequests = AtomicInteger()
+
+        /** Pages of the conversations, the texts in one, or the contacts, like [fileRequests]. */
+        val textRequests = Channel<PeerMessage>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
+
+        /** Texts to send, in the Mac's order. None may get lost. */
+        val outgoingTexts = Channel<SendTextRequest>(Channel.UNLIMITED)
+
+        /** Those without an answer yet. */
+        val openOutgoingTexts = AtomicInteger()
     }
 
     /** By the Mac's id. */
@@ -114,9 +125,9 @@ class MacSessions(
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
      * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
-     * folders it asks for, [answerPhotos] the photos, [sendFiles] the files it
-     * downloads, and [answerNotifications] does what it wants with the
-     * notifications.
+     * folders it asks for, [answerPhotos] the photos, [answerTexts] the texts,
+     * [sendFiles] the files it downloads, and [answerNotifications] does what
+     * it wants with the notifications.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -190,6 +201,13 @@ class MacSessions(
                 is PeerMessage.LoadThumbnail -> {
                     if (session.openThumbnailRequests.incrementAndGet() > ThumbnailRequest.MAX_OPEN) throw SecureChannelError.UnexpectedMessage()
                     session.thumbnailRequests.trySend(message.request)
+                }
+                is PeerMessage.ListConversations, is PeerMessage.ListTexts, is PeerMessage.ListContacts -> session.textRequests.trySend(message)
+                is PeerMessage.SendText -> {
+                    if (!message.request.isValid || session.openOutgoingTexts.incrementAndGet() > SendTextRequest.MAX_OPEN) {
+                        throw SecureChannelError.UnexpectedMessage()
+                    }
+                    session.outgoingTexts.trySend(message.request)
                 }
                 // The Mac stays listed until this phone's user removes it.
                 PeerMessage.NotLinked -> return
@@ -289,6 +307,28 @@ class MacSessions(
             // Before the answer, because the Mac may use it for the next request at once.
             session.openNotificationRequests.decrementAndGet()
             session.channel.send(answer)
+        }
+    }
+
+    /**
+     * Answers every connected Mac that asks for conversations, texts or
+     * contacts, and sends the texts that its user writes, one after the other,
+     * until cancelled. [list] and [send] always have an answer. Sending can
+     * take long, so it holds up nothing else. Otherwise the same rules as
+     * [publish].
+     */
+    suspend fun answerTexts(
+        list: suspend (PeerMessage) -> PeerMessage,
+        send: suspend (SendTextRequest) -> SendTextResult,
+    ) = forEachSession { session ->
+        coroutineScope {
+            launch { for (request in session.textRequests) session.channel.send(list(request)) }
+            for (request in session.outgoingTexts) {
+                val result = send(request)
+                // Before the answer, because the Mac may send the next one at once.
+                session.openOutgoingTexts.decrementAndGet()
+                session.channel.send(PeerMessage.TextResult(result))
+            }
         }
     }
 
