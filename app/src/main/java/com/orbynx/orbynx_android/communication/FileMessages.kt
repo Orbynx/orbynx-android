@@ -17,7 +17,7 @@ data class FileListRequest(
 @Serializable
 data class FileList(val id: Int, val page: Page<FileEntry>)
 
-/** The other answer to a [FileListRequest]. */
+/** The other answer to a [FileListRequest], and to a [PhotoListRequest]. */
 @Serializable
 data class FileListFailure(val id: Int, val reason: Reason) {
     @Serializable
@@ -64,6 +64,8 @@ data class FileDownloadRequest(
     val path: String,
     /** How many bytes the Mac has already, from an earlier attempt. */
     val offset: Long = 0,
+    /** Someone is waiting to see it, so it is sent next to the other files instead of after them. */
+    val urgent: Boolean = false,
 ) {
     companion object {
         /** How many a Mac may have open at once. The phone sends them one after the other. */

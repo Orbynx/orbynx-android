@@ -55,7 +55,6 @@ class PeerMessageTest {
         assertTrue(message.encode().size <= 65_535 - 16)
     }
 
-    /** The only message without JSON. */
     @Test fun theBytesOfAFileMatchTheContract() {
         val message = PeerMessage.Data(FileData(0x01020305, "hello".toByteArray()))
         val golden = "1c0102030568656c6c6f"
@@ -64,6 +63,15 @@ class PeerMessageTest {
         val largest = PeerMessage.Data(FileData(Int.MAX_VALUE, ByteArray(FileData.CHUNK_LENGTH) { it.toByte() }))
         assertEquals(largest, PeerMessage.decode(largest.encode()))
         assertTrue(largest.encode().size <= 65_535 - 16)
+    }
+
+    @Test fun theBytesOfAThumbnailMatchTheContract() {
+        val message = PeerMessage.Preview(Thumbnail(0x01020305, "hello".toByteArray()))
+        val golden = "2c0102030568656c6c6f"
+        assertEquals(golden, message.encode().toHexString())
+        assertEquals(message, PeerMessage.decode(golden.hexToByteArray()))
+        assertEquals("no thumbnail", PeerMessage.Preview(Thumbnail(1, ByteArray(0))), PeerMessage.decode("2c00000001".hexToByteArray()))
+        assertTrue(PeerMessage.Preview(Thumbnail(1, ByteArray(Thumbnail.MAX_BYTES))).encode().size <= 65_535 - 16)
     }
 
     /** The largest list and the largest picture still fit in one frame. */
@@ -92,7 +100,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x29 to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x2D to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -137,6 +145,13 @@ class PeerMessageTest {
             0x27 to """{}""",
             0x28 to "",
             0x28 to """{}""",
+            0x29 to "",
+            0x29 to """{"id":1}""",
+            0x2A to "",
+            0x2A to """{"id":1,"page":{"items":[{"id":"1","path":"a.jpg"}],"total":1}}""",
+            0x2B to "",
+            0x2B to """{"id":1}""",
+            0x2C to "", 0x2C to "\u0000\u0000\u0001", // no whole id
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -251,6 +266,28 @@ class PeerMessageTest {
             Triple(PeerMessage.LoadImage(ImageRequest("1".repeat(32))), 0x27, """{"id":"${"1".repeat(32)}"}"""),
             Triple(PeerMessage.Image(NotificationImage("1".repeat(32), "iVBORw0KGgo=")), 0x28, """{"id":"${"1".repeat(32)}","png":"iVBORw0KGgo="}"""),
             Triple(PeerMessage.Image(NotificationImage("1".repeat(32))), 0x28, """{"id":"${"1".repeat(32)}"}"""),
+            Triple(
+                PeerMessage.Download(FileDownloadRequest(9, "DCIM/IMG_2.jpg", 4, urgent = true)), 0x1A,
+                """{"id":9,"path":"DCIM/IMG_2.jpg","offset":4,"urgent":true}""",
+            ),
+            Triple(PeerMessage.ListPhotos(PhotoListRequest(10, PageRequest(200))), 0x29, """{"id":10,"page":{"limit":200}}"""),
+            Triple(
+                PeerMessage.Photos(
+                    PhotoList(
+                        10,
+                        Page(
+                            listOf(
+                                Photo("42", "DCIM/Camera/IMG_2.jpg", 1_798_000_001, 5_000_000, "image/jpeg", 3000, 4000),
+                                Photo("7", "Pictures/a.webp", 1_798_000_000, 9),
+                            ),
+                            "1798000000:7", 240,
+                        ),
+                    ),
+                ),
+                0x2A,
+                """{"id":10,"page":{"items":[{"id":"42","path":"DCIM/Camera/IMG_2.jpg","taken":1798000001,"size":5000000,"type":"image/jpeg","width":3000,"height":4000},{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}],"next":"1798000000:7","total":240}}""",
+            ),
+            Triple(PeerMessage.LoadThumbnail(ThumbnailRequest(11, "42")), 0x2B, """{"id":11,"photo":"42"}"""),
         )
     }
 }

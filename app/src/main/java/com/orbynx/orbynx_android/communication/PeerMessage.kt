@@ -58,7 +58,7 @@ enum class RejectReason {
 
 /**
  * A message inside a [SecureChannel]: type (1 byte) || JSON body, empty for
- * many types. Only [Data] has bytes instead. Shared contract with the Mac.
+ * many types. Only [Data] and [Preview] have bytes instead. Shared contract with the Mac.
  *
  * The `Pair` messages link two devices. The others belong to a session with a
  * linked device. Each is refused in the other place.
@@ -158,6 +158,18 @@ sealed interface PeerMessage {
     /** Phone to Mac. */
     data class Image(val image: NotificationImage) : PeerMessage
 
+    /** Mac to phone: one page of all photos. The phone answers each with [Photos] or [FilesFailed]. */
+    data class ListPhotos(val request: PhotoListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Photos(val list: PhotoList) : PeerMessage
+
+    /** Mac to phone. The phone answers each with a [Preview], in any order. */
+    data class LoadThumbnail(val request: ThumbnailRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Preview(val thumbnail: Thumbnail) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -177,7 +189,7 @@ sealed interface PeerMessage {
         is FilesFailed -> bytes(0x19, json.encodeToString(failure))
         is Download -> bytes(0x1A, json.encodeToString(request))
         is Start -> bytes(0x1B, json.encodeToString(start))
-        is Data -> ByteBuffer.allocate(1 + FileData.ID_LENGTH + data.bytes.size).put(0x1C).putInt(data.id).put(data.bytes).array()
+        is Data -> bytes(0x1C, data.id, data.bytes)
         is End -> bytes(0x1D, json.encodeToString(FileIdBody(id)))
         is DownloadFailed -> bytes(0x1E, json.encodeToString(failure))
         is CancelDownload -> bytes(0x1F, json.encodeToString(FileIdBody(id)))
@@ -192,6 +204,10 @@ sealed interface PeerMessage {
         is NotificationAnswer -> bytes(0x26, json.encodeToString(result))
         is LoadImage -> bytes(0x27, json.encodeToString(request))
         is Image -> bytes(0x28, json.encodeToString(image))
+        is ListPhotos -> bytes(0x29, json.encodeToString(request))
+        is Photos -> bytes(0x2A, json.encodeToString(list))
+        is LoadThumbnail -> bytes(0x2B, json.encodeToString(request))
+        is Preview -> bytes(0x2C, thumbnail.id, thumbnail.jpeg)
     }
 
     companion object {
@@ -242,6 +258,14 @@ sealed interface PeerMessage {
                 0x26 -> NotificationAnswer(json.decodeFromString(body(data)))
                 0x27 -> LoadImage(json.decodeFromString(body(data)))
                 0x28 -> Image(json.decodeFromString(body(data)))
+                0x29 -> ListPhotos(json.decodeFromString(body(data)))
+                0x2A -> Photos(json.decodeFromString(body(data)))
+                0x2B -> LoadThumbnail(json.decodeFromString(body(data)))
+                0x2C -> {
+                    val start = 1 + FileData.ID_LENGTH
+                    if (data.size < start) throw SecureChannelError.UnexpectedMessage()
+                    Preview(Thumbnail(ByteBuffer.wrap(data).getInt(1), data.copyOfRange(start, data.size)))
+                }
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -273,6 +297,12 @@ private val json = Json { ignoreUnknownKeys = true }
 /** How many bytes it takes in a [FileList]. */
 fun FileEntry.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
 
+/** How many bytes it takes in a [PhotoList]. */
+fun Photo.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
+
 private fun bytes(type: Byte, body: String = "") = byteArrayOf(type) + body.toByteArray()
+
+private fun bytes(type: Byte, id: Int, content: ByteArray) =
+    ByteBuffer.allocate(1 + FileData.ID_LENGTH + content.size).put(type).putInt(id).put(content).array()
 
 private fun body(data: ByteArray) = data.decodeToString(startIndex = 1, throwOnInvalidSequence = true)
