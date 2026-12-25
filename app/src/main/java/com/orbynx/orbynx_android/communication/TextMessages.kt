@@ -168,3 +168,18 @@ data class SendTextResult(
         @SerialName("unconfirmed") UNCONFIRMED,
     }
 }
+
+/**
+ * A Mac's user has seen a conversation: its texts up to [text] count as read.
+ * It has no answer, but [TextsChange] follows if that changed something. Shared
+ * contract with macOS.
+ */
+@Serializable
+data class MarkReadRequest(
+    /** [Conversation.id]. */
+    val conversation: String,
+    /** [Text.id] of the newest one that was seen. */
+    val text: String,
+) {
+    val isValid get() = listOf(conversation, text).all { it.encodeToByteArray().size in 1..64 }
+}

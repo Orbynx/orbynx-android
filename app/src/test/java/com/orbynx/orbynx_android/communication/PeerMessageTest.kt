@@ -100,7 +100,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x38 to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x39 to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -156,7 +156,7 @@ class PeerMessageTest {
             0x2F to """{"id":1}""", 0x30 to """{"id":1,"page":{"items":[{"id":"1","recipients":[],"unread":0,"canReply":true}],"total":1}}""",
             0x31 to """{"id":1,"page":{"limit":1}}""", 0x32 to """{"id":1,"page":{"items":[{"id":"1","text":"a","time":1}],"total":1}}""",
             0x33 to "", 0x34 to """{"id":1,"page":{"items":[{"name":"a"}],"total":1}}""",
-            0x35 to """{"request":1,"text":"a"}""", 0x36 to "{}", 0x37 to "{}",
+            0x35 to """{"request":1,"text":"a"}""", 0x36 to "{}", 0x37 to "{}", 0x38 to """{"conversation":"3"}""",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -318,6 +318,7 @@ class PeerMessageTest {
                 """{"id":13,"page":{"items":[{"id":"/recents","name":"Recents","kind":"recents","count":1204,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/camera","name":"Camera","kind":"camera","count":1,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/favorites","name":"Favorites","kind":"favorites","count":0},{"id":"/screenshots","name":"Screenshots","kind":"screenshots","count":0},{"id":"DCIM/Trips","name":"Trips","kind":"folder","count":0}],"next":"DCIM/Trips","total":9}}""",
             ),
             Triple(PeerMessage.TextsChanged(TextsChange(true)), 0x37, """{"access":true}"""),
+            Triple(PeerMessage.MarkRead(MarkReadRequest("3", "42")), 0x38, """{"conversation":"3","text":"42"}"""),
             Triple(PeerMessage.ListConversations(ConversationListRequest(14, PageRequest(100))), 0x2F, """{"id":14,"page":{"limit":100}}"""),
             Triple(
                 PeerMessage.ListConversations(ConversationListRequest(15, PageRequest(100, "1798100000000:3"), "maya")), 0x2F,

@@ -203,6 +203,9 @@ sealed interface PeerMessage {
     /** Phone to Mac, if it subscribed to [Topic.TEXTS]. */
     data class TextsChanged(val change: TextsChange) : PeerMessage
 
+    /** Mac to phone, without an answer. */
+    data class MarkRead(val request: MarkReadRequest) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -252,6 +255,7 @@ sealed interface PeerMessage {
         is SendText -> bytes(0x35, json.encodeToString(request))
         is TextResult -> bytes(0x36, json.encodeToString(result))
         is TextsChanged -> bytes(0x37, json.encodeToString(change))
+        is MarkRead -> bytes(0x38, json.encodeToString(request))
     }
 
     companion object {
@@ -321,6 +325,7 @@ sealed interface PeerMessage {
                 0x35 -> SendText(json.decodeFromString(body(data)))
                 0x36 -> TextResult(json.decodeFromString(body(data)))
                 0x37 -> TextsChanged(json.decodeFromString(body(data)))
+                0x38 -> MarkRead(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
