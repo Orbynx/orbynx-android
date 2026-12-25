@@ -16,8 +16,12 @@ import com.orbynx.orbynx_android.communication.NotificationResult
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
+import com.orbynx.orbynx_android.communication.PhotoList
+import com.orbynx.orbynx_android.communication.PhotoListRequest
 import com.orbynx.orbynx_android.communication.ScreenTime
 import com.orbynx.orbynx_android.communication.SecureChannelError
+import com.orbynx.orbynx_android.communication.Thumbnail
+import com.orbynx.orbynx_android.communication.ThumbnailRequest
 import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
@@ -379,6 +383,47 @@ class MacSessionsTest {
         againJob.cancel()
     }
 
+    // Photos
+
+    private fun photos(id: Int) = PeerMessage.Photos(PhotoList(id, Page(emptyList(), total = 0)))
+    private fun loadThumbnail(id: Int) = PeerMessage.LoadThumbnail(ThumbnailRequest(id, "$id"))
+    private fun preview(id: Int) = PeerMessage.Preview(Thumbnail(id, byteArrayOf(1)))
+
+    @Test fun aMacGetsThePhotosItAsksFor() = test {
+        val (channel, job) = connect()
+        channel.says(PeerMessage.ListPhotos(PhotoListRequest(1, PageRequest(100)))) // Kept until the service runs.
+        val service = launch { sessions.answerPhotos({ photos(it.id) }, { preview(it.id).thumbnail }) }
+        repeat(40) {
+            channel.says(loadThumbnail(it))
+            runCurrent()
+        }
+        assertEquals(listOf<PeerMessage>(photos(1)) + (0..39).map(::preview), channel.sent.value.drop(1))
+        service.cancel()
+        runCurrent()
+        assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    @Test fun aSlowThumbnailHoldsUpNothingElseAndTooManyEndTheSession() = test {
+        val service = launch {
+            sessions.answerPhotos({ photos(it.id) }) { if (it.id == 1) awaitCancellation() else preview(it.id).thumbnail }
+        }
+        val (channel, job) = connect()
+        for (id in 1..2) channel.says(loadThumbnail(id))
+        channel.says(PeerMessage.ListPhotos(PhotoListRequest(3, PageRequest(100))))
+        channel.says(PeerMessage.Ping)
+        runCurrent()
+        assertEquals(setOf(preview(2), photos(3), PeerMessage.Pong), channel.sent.value.drop(1).toSet())
+        service.cancel()
+        runCurrent()
+        for (id in 4..18) channel.says(loadThumbnail(id))
+        runCurrent()
+        assertEquals("16 are open", setOf("mac-1"), connected())
+        channel.says(loadThumbnail(19))
+        job.join()
+        assertTrue(connected().isEmpty())
+    }
+
     // Notifications
 
     private fun clear(request: Int) = PeerMessage.Command(NotificationCommand.Clear(request, listOf("a".repeat(32))))
@@ -453,6 +498,28 @@ class MacSessionsTest {
         service.cancel()
         runCurrent()
         assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    /** Someone is waiting to see a photo, while a long film is on its way. */
+    @Test fun anUrgentFileDoesNotWaitForTheOthers() = test {
+        val (channel, job) = connect()
+        val service = launch { sessions.sendFiles(::slowFile) }
+        for (id in 1..2) channel.says(download(id))
+        advanceTimeBy(1_500)
+        channel.says(PeerMessage.Download(FileDownloadRequest(3, "DCIM/3.jpg", urgent = true)))
+        advanceTimeBy(3_001)
+        assertEquals(PeerMessage.End(3), channel.sent.value.last { it is PeerMessage.End })
+        advanceTimeBy(5_000)
+        val files = channel.sent.value.drop(1).groupBy {
+            when (it) {
+                is PeerMessage.Start -> it.start.id
+                is PeerMessage.Data -> it.data.id
+                else -> (it as PeerMessage.End).id
+            }
+        }
+        assertEquals(mapOf(1 to answer(1), 2 to answer(2), 3 to answer(3)), files)
+        service.cancel()
         job.cancel()
     }
 
