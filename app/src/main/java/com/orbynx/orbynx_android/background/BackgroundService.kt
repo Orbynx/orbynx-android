@@ -5,6 +5,7 @@ import com.orbynx.orbynx_android.communication.Topic
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.SecurityError
@@ -13,6 +14,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,6 +76,20 @@ class NotificationService(
         sessions.answerNotifications(
             perform = { withContext(Dispatchers.Default) { notifications.perform(it) } },
             image = { withContext(Dispatchers.Default) { notifications.image(it) } },
+        )
+    }
+}
+
+/**
+ * Lists this phone's texts and contacts for the connected Macs, tells them when
+ * something changed, and sends the texts that their users write.
+ */
+class TextService(private val sessions: MacSessions, private val texts: PhoneTexts) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { sessions.publish(mapOf(Topic.TEXTS to texts.changes().map(PeerMessage::TextsChanged).flowOn(Dispatchers.IO))) }
+        sessions.answerTexts(
+            list = { withContext(Dispatchers.IO) { texts.answer(it) } },
+            send = { withContext(Dispatchers.IO) { texts.send(it) } },
         )
     }
 }

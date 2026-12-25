@@ -115,6 +115,7 @@ abstract class ForegroundService : Service() {
         private val SERVICES = listOf(
             PresenceForegroundService::class, ReportForegroundService::class, FileForegroundService::class,
             TransferForegroundService::class, NotificationForegroundService::class, PhotoForegroundService::class,
+            TextForegroundService::class,
         )
 
         /**
@@ -151,6 +152,10 @@ class PhotoForegroundService : ForegroundService() {
 
 class NotificationForegroundService : ForegroundService() {
     override fun createService() = NotificationService(app.sessions, app.notifications)
+}
+
+class TextForegroundService : ForegroundService() {
+    override fun createService() = TextService(app.sessions, app.texts)
 }
 
 class TransferForegroundService : ForegroundService() {

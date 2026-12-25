@@ -22,6 +22,9 @@ import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.messages.PhoneTexts
+import com.orbynx.orbynx_android.messages.SystemTexts
+import com.orbynx.orbynx_android.messages.TextSender
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.pairing.PairingService
@@ -64,7 +67,10 @@ class OrbynxApplication : Application() {
         )
     }
 
-    /** What Macs can subscribe to, by topic, except for the notifications. */
+    val storedTexts by lazy { SystemTexts(this) }
+    val texts by lazy { PhoneTexts(storedTexts, TextSender(this)::send) }
+
+    /** What Macs can subscribe to, by topic, except for the notifications and texts. */
     val reports by lazy {
         mapOf(
             Topic.BATTERY to batteryStatus().map(PeerMessage::Battery),
