@@ -65,6 +65,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Whether this phone's user allowed Orbynx to read the notifications. */
     val sharesNotifications: StateFlow<Boolean> = _sharesNotifications.asStateFlow()
 
+    private val _sharesTexts = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to read and send texts. */
+    val sharesTexts: StateFlow<Boolean> = _sharesTexts.asStateFlow()
+
+    private val _sharesContacts = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to read the contacts. */
+    val sharesContacts: StateFlow<Boolean> = _sharesContacts.asStateFlow()
+
     private val _runsWithScreenOff = MutableStateFlow(false)
     /** Whether this phone's user exempted Orbynx from the battery optimization. */
     val runsWithScreenOff: StateFlow<Boolean> = _runsWithScreenOff.asStateFlow()
@@ -91,6 +99,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sharesScreenTime.value = app.screenTime.isAllowed()
         _sharesFiles.value = app.files.isAllowed()
         _sharesNotifications.value = PhoneNotificationListener.isAllowed(app)
+        _sharesTexts.value = app.texts.checkAccess()
+        _sharesContacts.value = app.storedTexts.sharesContacts()
         _runsWithScreenOff.value = app.runsWithScreenOff()
     }
 

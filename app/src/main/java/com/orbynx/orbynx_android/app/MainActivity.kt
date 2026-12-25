@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.provider.Settings
@@ -11,8 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
@@ -52,6 +55,7 @@ import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.devices.MacScreen
+import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.shared.LocalPalette
@@ -130,6 +134,9 @@ private fun Context.openNotificationAccessSettings() = openSettings(
 private fun Context.openBatterySettings() =
     openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
 
+/** Orbynx's app info, with its permissions. */
+private fun Context.openAppInfo() = openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_APPLICATION_SETTINGS)
+
 private fun Context.openSettings(pageOfThisApp: String, listOfApps: String) =
     openSettings(Intent(pageOfThisApp, "package:$packageName".toUri()), listOfApps)
 
@@ -155,6 +162,26 @@ private fun AskForNotifications() {
     LaunchedEffect(Unit) {
         if (!hasAsked) request.launch(Manifest.permission.POST_NOTIFICATIONS)
         hasAsked = true
+    }
+}
+
+/**
+ * Asks for the texts and contacts. If the system doesn't ask any more, or has
+ * nothing left to ask, it opens the app info instead.
+ */
+@Composable
+private fun rememberTextAccess(onAnswer: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val request = rememberLauncherForActivityResult(RequestMultiplePermissions()) { answers ->
+        val refused = answers.filterValues { !it }.keys
+        // It is true after the first refusal, so then the system did ask.
+        if (refused.isNotEmpty() && refused.none { activity?.shouldShowRequestPermissionRationale(it) == true }) context.openAppInfo()
+        onAnswer()
+    }
+    return {
+        val isAllowed = SystemTexts.PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (isAllowed) context.openAppInfo() else request.launch(SystemTexts.PERMISSIONS)
     }
 }
 
@@ -204,6 +231,8 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val sharesScreenTime by model.sharesScreenTime.collectAsStateWithLifecycle()
                                 val sharesFiles by model.sharesFiles.collectAsStateWithLifecycle()
                                 val sharesNotifications by model.sharesNotifications.collectAsStateWithLifecycle()
+                                val sharesTexts by model.sharesTexts.collectAsStateWithLifecycle()
+                                val sharesContacts by model.sharesContacts.collectAsStateWithLifecycle()
                                 val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
                                 // They may have changed in the system settings.
                                 LifecycleResumeEffect(Unit) {
@@ -212,10 +241,12 @@ private fun OrbynxApp(model: MainViewModel) {
                                 }
                                 val context = LocalContext.current
                                 MacScreen(
-                                    mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, runsWithScreenOff,
+                                    mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
+                                    runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
                                     onAllowNotifications = { context.openNotificationAccessSettings() },
+                                    onAllowTexts = rememberTextAccess(onAnswer = model::checkAccess),
                                     onOpenBattery = { context.openBatterySettings() },
                                     onClose = model::openDevices,
                                 )

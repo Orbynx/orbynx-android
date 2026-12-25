@@ -40,11 +40,16 @@ fun MacScreen(
     sharesFiles: Boolean,
     /** The same for the notifications. */
     sharesNotifications: Boolean,
+    /** Whether the user allowed to read and send texts. */
+    sharesTexts: Boolean,
+    /** The same for the contacts, for the names. */
+    sharesContacts: Boolean,
     /** Whether the user exempted Orbynx from the battery optimization. */
     runsWithScreenOff: Boolean,
     onAllowScreenTime: () -> Unit,
     onAllowFiles: () -> Unit,
     onAllowNotifications: () -> Unit,
+    onAllowTexts: () -> Unit,
     onOpenBattery: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -100,6 +105,15 @@ fun MacScreen(
                 "To see and answer this phone's notifications on your Macs, turn on Notification access for Orbynx. " +
                     "If the switch is blocked, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
                 "Allow Notifications", onAllowNotifications,
+            )
+            SharedWithAccess(
+                "Messages", sharesTexts && sharesContacts, "SMS and contacts, to read, search and send",
+                when {
+                    sharesTexts -> "Your Macs see numbers without names. Allow Contacts to see who wrote, and to pick someone to write to."
+                    else -> "To read and send this phone's SMS on your Macs, allow SMS and Contacts for Orbynx. Your mobile plan pays for what you send. " +
+                        "If Android blocks it, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings."
+                },
+                if (sharesTexts) "Allow Contacts" else "Allow Messages", onAllowTexts,
             )
         }
         InfoCard("With the screen off") {
