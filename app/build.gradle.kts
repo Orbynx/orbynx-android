@@ -73,4 +73,5 @@ dependencies {
     androidTestImplementation(libs.kotlinx.coroutines.test)
 
     implementation(project(":orbynx-noise"))
+    implementation(project(":orbynx-protocol"))
 }
