@@ -1,5 +1,7 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.AlbumList
+import com.orbynx.orbynx_android.communication.AlbumListRequest
 import com.orbynx.orbynx_android.communication.BatteryStatus
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
@@ -386,29 +388,33 @@ class MacSessionsTest {
     // Photos
 
     private fun photos(id: Int) = PeerMessage.Photos(PhotoList(id, Page(emptyList(), total = 0)))
+    private fun albums(id: Int) = PeerMessage.Albums(AlbumList(id, Page(emptyList(), total = 0)))
     private fun loadThumbnail(id: Int) = PeerMessage.LoadThumbnail(ThumbnailRequest(id, "$id"))
     private fun preview(id: Int) = PeerMessage.Preview(Thumbnail(id, byteArrayOf(1)))
 
     @Test fun aMacGetsThePhotosItAsksFor() = test {
         val (channel, job) = connect()
-        channel.says(PeerMessage.ListPhotos(PhotoListRequest(1, PageRequest(100)))) // Kept until the service runs.
-        val service = launch { sessions.answerPhotos({ photos(it.id) }, { preview(it.id).thumbnail }) }
+        channel.says(PeerMessage.ListAlbums(AlbumListRequest(2, PageRequest(100)))) // Kept until the service runs.
+        channel.says(PeerMessage.ListPhotos(PhotoListRequest(1, PageRequest(100), "DCIM")))
+        val service = launch { sessions.answerPhotos({ albums(it.id) }, { photos(it.id) }, { preview(it.id).thumbnail }) }
+        runCurrent()
         repeat(40) {
             channel.says(loadThumbnail(it))
             runCurrent()
         }
-        assertEquals(listOf<PeerMessage>(photos(1)) + (0..39).map(::preview), channel.sent.value.drop(1))
+        assertEquals(listOf(albums(2), photos(1)) + (0..39).map(::preview), channel.sent.value.drop(1))
         service.cancel()
         runCurrent()
         assertEquals("the session goes on", setOf("mac-1"), connected())
         job.cancel()
     }
 
-    @Test fun aSlowThumbnailHoldsUpNothingElseAndTooManyEndTheSession() = test {
+    @Test fun aSlowAnswerHoldsUpNothingElseAndTooManyEndTheSession() = test {
         val service = launch {
-            sessions.answerPhotos({ photos(it.id) }) { if (it.id == 1) awaitCancellation() else preview(it.id).thumbnail }
+            sessions.answerPhotos({ awaitCancellation() }, { photos(it.id) }) { if (it.id == 1) awaitCancellation() else preview(it.id).thumbnail }
         }
         val (channel, job) = connect()
+        channel.says(PeerMessage.ListAlbums(AlbumListRequest(4, PageRequest(100))))
         for (id in 1..2) channel.says(loadThumbnail(id))
         channel.says(PeerMessage.ListPhotos(PhotoListRequest(3, PageRequest(100))))
         channel.says(PeerMessage.Ping)

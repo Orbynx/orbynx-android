@@ -51,9 +51,10 @@ class FileService(private val sessions: MacSessions, private val files: PhoneFil
     override suspend fun run() = sessions.answerFiles { withContext(Dispatchers.IO) { files.list(it) } }
 }
 
-/** Lists this phone's photos for the connected Macs, and sends small pictures of them. */
+/** Lists this phone's albums and photos for the connected Macs, and sends small pictures of them. */
 class PhotoService(private val sessions: MacSessions, private val photos: PhonePhotos) : BackgroundService {
     override suspend fun run() = sessions.answerPhotos(
+        albums = { withContext(Dispatchers.IO) { photos.albums(it) } },
         list = { withContext(Dispatchers.IO) { photos.list(it) } },
         thumbnail = { withContext(Dispatchers.IO) { photos.thumbnail(it) } },
     )

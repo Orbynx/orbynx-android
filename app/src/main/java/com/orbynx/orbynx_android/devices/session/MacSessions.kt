@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.AlbumListRequest
 import com.orbynx.orbynx_android.communication.DeviceDescription
 import com.orbynx.orbynx_android.communication.FileDownloadRequest
 import com.orbynx.orbynx_android.communication.FileListRequest
@@ -75,6 +76,9 @@ class MacSessions(
 
         /** Pages of the photos, like [fileRequests]. */
         val photoRequests = Channel<PhotoListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
+
+        /** Pages of the albums, like [fileRequests]. */
+        val albumRequests = Channel<AlbumListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
 
         val thumbnailRequests = Channel<ThumbnailRequest>(Channel.UNLIMITED)
 
@@ -182,6 +186,7 @@ class MacSessions(
                 }
                 is PeerMessage.LoadImage -> session.request(message)
                 is PeerMessage.ListPhotos -> session.photoRequests.trySend(message.request)
+                is PeerMessage.ListAlbums -> session.albumRequests.trySend(message.request)
                 is PeerMessage.LoadThumbnail -> {
                     if (session.openThumbnailRequests.incrementAndGet() > ThumbnailRequest.MAX_OPEN) throw SecureChannelError.UnexpectedMessage()
                     session.thumbnailRequests.trySend(message.request)
@@ -219,15 +224,18 @@ class MacSessions(
     }
 
     /**
-     * Answers every connected Mac that asks for photos, until cancelled. [list]
-     * and [thumbnail] always have an answer. Several thumbnails are made at a
-     * time. Otherwise the same rules as [publish].
+     * Answers every connected Mac that asks for albums or photos, until
+     * cancelled. [albums], [list] and [thumbnail] always have an answer.
+     * Several thumbnails are made at a time. Otherwise the same rules as
+     * [publish].
      */
     suspend fun answerPhotos(
+        albums: suspend (AlbumListRequest) -> PeerMessage,
         list: suspend (PhotoListRequest) -> PeerMessage,
         thumbnail: suspend (ThumbnailRequest) -> Thumbnail,
     ) = forEachSession { session ->
         coroutineScope {
+            launch { for (request in session.albumRequests) session.channel.send(albums(request)) }
             launch { for (request in session.photoRequests) session.channel.send(list(request)) }
             repeat(THUMBNAILS_AT_ONCE) {
                 launch {
