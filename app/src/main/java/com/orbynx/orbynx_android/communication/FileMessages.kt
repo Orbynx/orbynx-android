@@ -17,7 +17,7 @@ data class FileListRequest(
 @Serializable
 data class FileList(val id: Int, val page: Page<FileEntry>)
 
-/** The other answer to a [FileListRequest], to a [PhotoListRequest] and to an [AlbumListRequest]. */
+/** The other answer to every request for a page of something, such as a [FileListRequest]. */
 @Serializable
 data class FileListFailure(val id: Int, val reason: Reason) {
     @Serializable

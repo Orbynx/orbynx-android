@@ -176,6 +176,33 @@ sealed interface PeerMessage {
     /** Phone to Mac. */
     data class Albums(val list: AlbumList) : PeerMessage
 
+    /** Mac to phone: one page of the conversations. The phone answers each with [Conversations] or [FilesFailed]. */
+    data class ListConversations(val request: ConversationListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Conversations(val list: ConversationList) : PeerMessage
+
+    /** Mac to phone: one page of a conversation. The phone answers each with [Texts] or [FilesFailed]. */
+    data class ListTexts(val request: TextListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Texts(val list: TextList) : PeerMessage
+
+    /** Mac to phone: one page of the contacts. The phone answers each with [Contacts] or [FilesFailed]. */
+    data class ListContacts(val request: ContactListRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class Contacts(val list: ContactList) : PeerMessage
+
+    /** Mac to phone. The phone answers each with a [TextResult]. */
+    data class SendText(val request: SendTextRequest) : PeerMessage
+
+    /** Phone to Mac. */
+    data class TextResult(val result: SendTextResult) : PeerMessage
+
+    /** Phone to Mac, if it subscribed to [Topic.TEXTS]. */
+    data class TextsChanged(val change: TextsChange) : PeerMessage
+
     fun encode(): ByteArray = when (this) {
         is PairRequest -> bytes(0x01, json.encodeToString(PairRequestBody(sessionId.toString(), device)))
         is PairDetails -> bytes(0x02, json.encodeToString(device))
@@ -216,6 +243,15 @@ sealed interface PeerMessage {
         is Preview -> bytes(0x2C, thumbnail.id, thumbnail.jpeg)
         is ListAlbums -> bytes(0x2D, json.encodeToString(request))
         is Albums -> bytes(0x2E, json.encodeToString(list))
+        is ListConversations -> bytes(0x2F, json.encodeToString(request))
+        is Conversations -> bytes(0x30, json.encodeToString(list))
+        is ListTexts -> bytes(0x31, json.encodeToString(request))
+        is Texts -> bytes(0x32, json.encodeToString(list))
+        is ListContacts -> bytes(0x33, json.encodeToString(request))
+        is Contacts -> bytes(0x34, json.encodeToString(list))
+        is SendText -> bytes(0x35, json.encodeToString(request))
+        is TextResult -> bytes(0x36, json.encodeToString(result))
+        is TextsChanged -> bytes(0x37, json.encodeToString(change))
     }
 
     companion object {
@@ -276,6 +312,15 @@ sealed interface PeerMessage {
                 }
                 0x2D -> ListAlbums(json.decodeFromString(body(data)))
                 0x2E -> Albums(json.decodeFromString(body(data)))
+                0x2F -> ListConversations(json.decodeFromString(body(data)))
+                0x30 -> Conversations(json.decodeFromString(body(data)))
+                0x31 -> ListTexts(json.decodeFromString(body(data)))
+                0x32 -> Texts(json.decodeFromString(body(data)))
+                0x33 -> ListContacts(json.decodeFromString(body(data)))
+                0x34 -> Contacts(json.decodeFromString(body(data)))
+                0x35 -> SendText(json.decodeFromString(body(data)))
+                0x36 -> TextResult(json.decodeFromString(body(data)))
+                0x37 -> TextsChanged(json.decodeFromString(body(data)))
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         } catch (e: IllegalArgumentException) { // Bad JSON or UUID.
@@ -312,6 +357,15 @@ fun Photo.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().siz
 
 /** How many bytes it takes in an [AlbumList]. */
 fun PhotoAlbum.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
+
+/** How many bytes it takes in a [ConversationList]. */
+fun Conversation.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
+
+/** How many bytes it takes in a [TextList]. */
+fun Text.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
+
+/** How many bytes it takes in a [ContactList]. */
+fun Contact.encodedSize(): Int = json.encodeToString(this).encodeToByteArray().size
 
 private fun bytes(type: Byte, body: String = "") = byteArrayOf(type) + body.toByteArray()
 

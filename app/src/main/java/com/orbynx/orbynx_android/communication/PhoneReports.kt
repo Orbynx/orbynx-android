@@ -8,6 +8,7 @@ object Topic {
     const val BATTERY = "battery"
     const val SCREEN_TIME = "screenTime"
     const val NOTIFICATIONS = "notifications"
+    const val TEXTS = "texts"
 }
 
 /** How full this phone's battery is, and what it is doing. */

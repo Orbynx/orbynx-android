@@ -100,7 +100,7 @@ class PeerMessageTest {
 
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
-            0x00 to "", 0x07 to "{}", 0x0F to "", 0x2F to "", 0xFF to "", // unknown types
+            0x00 to "", 0x07 to "{}", 0x0F to "", 0x38 to "", 0xFF to "", // unknown types
             0x01 to "", 0x01 to "{}", 0x01 to "not json",
             0x01 to """{"sid":"not-a-uuid","device":$PHONE_JSON}""",
             0x01 to """{"sid":"6F1E2D3C-4B5A-4978-8A6B-5C4D3E2F1A0B","device":$PHONE_JSON}""", // uppercase
@@ -153,6 +153,10 @@ class PeerMessageTest {
             0x2B to """{"id":1}""",
             0x2C to "", 0x2C to "\u0000\u0000\u0001", // no whole id
             0x2D to """{"id":1}""", 0x2E to """{"id":1,"page":{"items":[{"id":"a","name":"a","count":1}],"total":1}}""", // an album without its kind
+            0x2F to """{"id":1}""", 0x30 to """{"id":1,"page":{"items":[{"id":"1","recipients":[],"unread":0,"canReply":true}],"total":1}}""",
+            0x31 to """{"id":1,"page":{"limit":1}}""", 0x32 to """{"id":1,"page":{"items":[{"id":"1","text":"a","time":1}],"total":1}}""",
+            0x33 to "", 0x34 to """{"id":1,"page":{"items":[{"name":"a"}],"total":1}}""",
+            0x35 to """{"request":1,"text":"a"}""", 0x36 to "{}", 0x37 to "{}",
         )
         for ((type, body) in malformed) assertRefused(bytes(type, body))
         assertRefused(byteArrayOf())
@@ -313,6 +317,46 @@ class PeerMessageTest {
                 0x2E,
                 """{"id":13,"page":{"items":[{"id":"/recents","name":"Recents","kind":"recents","count":1204,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/camera","name":"Camera","kind":"camera","count":1,"cover":{"id":"7","path":"Pictures/a.webp","taken":1798000000,"size":9}},{"id":"/favorites","name":"Favorites","kind":"favorites","count":0},{"id":"/screenshots","name":"Screenshots","kind":"screenshots","count":0},{"id":"DCIM/Trips","name":"Trips","kind":"folder","count":0}],"next":"DCIM/Trips","total":9}}""",
             ),
+            Triple(PeerMessage.TextsChanged(TextsChange(true)), 0x37, """{"access":true}"""),
+            Triple(PeerMessage.ListConversations(ConversationListRequest(14, PageRequest(100))), 0x2F, """{"id":14,"page":{"limit":100}}"""),
+            Triple(
+                PeerMessage.ListConversations(ConversationListRequest(15, PageRequest(100, "1798100000000:3"), "maya")), 0x2F,
+                """{"id":15,"page":{"limit":100,"cursor":"1798100000000:3"},"query":"maya"}""",
+            ),
+            Triple(
+                PeerMessage.Conversations(
+                    ConversationList(
+                        15,
+                        Page(
+                            listOf(
+                                Conversation(
+                                    "3", listOf(Conversation.Recipient("+15550100", "Maya")), Text("42", "See you at 7? 👩‍💻", 1_798_100_000, false), 2, true,
+                                ),
+                                Conversation("9", listOf(Conversation.Recipient("AD-MYBANK")), Text("7", "Hi", 1_798_000_000, true, Text.State.FAILED), 0, false),
+                            ),
+                            "1798000000000:9", 12,
+                        ),
+                    ),
+                ),
+                0x30,
+                """{"id":15,"page":{"items":[{"id":"3","recipients":[{"number":"+15550100","name":"Maya"}],"text":{"id":"42","text":"See you at 7? 👩‍💻","time":1798100000,"mine":false},"unread":2,"canReply":true},{"id":"9","recipients":[{"number":"AD-MYBANK"}],"text":{"id":"7","text":"Hi","time":1798000000,"mine":true,"state":"failed"},"unread":0,"canReply":false}],"next":"1798000000000:9","total":12}}""",
+            ),
+            Triple(PeerMessage.ListTexts(TextListRequest(16, "3", PageRequest(100))), 0x31, """{"id":16,"conversation":"3","page":{"limit":100}}"""),
+            Triple(
+                PeerMessage.Texts(TextList(16, Page(listOf(Text("43", "Yes", 1_798_100_001, true, Text.State.SENDING)), total = 1))), 0x32,
+                """{"id":16,"page":{"items":[{"id":"43","text":"Yes","time":1798100001,"mine":true,"state":"sending"}],"total":1}}""",
+            ),
+            Triple(PeerMessage.ListContacts(ContactListRequest(17, PageRequest(50), "ma")), 0x33, """{"id":17,"page":{"limit":50},"query":"ma"}"""),
+            Triple(
+                PeerMessage.Contacts(ContactList(17, Page(listOf(Contact("Maya", "+1 555-0100", "Mobile"), Contact("Max", "5550101")), total = 2))), 0x34,
+                """{"id":17,"page":{"items":[{"name":"Maya","number":"+1 555-0100","type":"Mobile"},{"name":"Max","number":"5550101"}],"total":2}}""",
+            ),
+            Triple(PeerMessage.SendText(SendTextRequest(5, "+15550100", "On my way")), 0x35, """{"request":5,"to":"+15550100","text":"On my way"}"""),
+            Triple(PeerMessage.TextResult(SendTextResult(5, "3")), 0x36, """{"request":5,"conversation":"3"}"""),
+            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.NO_ACCESS)), 0x36, """{"request":5,"failure":"noAccess"}"""),
+            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.NO_SERVICE)), 0x36, """{"request":5,"failure":"noService"}"""),
+            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.FAILED)), 0x36, """{"request":5,"failure":"failed"}"""),
+            Triple(PeerMessage.TextResult(SendTextResult(5, failure = SendTextResult.Failure.UNCONFIRMED)), 0x36, """{"request":5,"failure":"unconfirmed"}"""),
         )
     }
 }
