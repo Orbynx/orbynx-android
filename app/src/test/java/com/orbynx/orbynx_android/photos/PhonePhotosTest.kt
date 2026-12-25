@@ -1,11 +1,13 @@
 package com.orbynx.orbynx_android.photos
 
+import com.orbynx.orbynx_android.communication.AlbumListRequest
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListFailure.Reason
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.Photo
+import com.orbynx.orbynx_android.communication.PhotoAlbum
 import com.orbynx.orbynx_android.communication.PhotoListRequest
 import com.orbynx.orbynx_android.communication.Thumbnail
 import com.orbynx.orbynx_android.communication.ThumbnailRequest
@@ -17,8 +19,9 @@ import org.junit.Test
 class PhonePhotosTest {
     private var isAllowed = true
     private var stored: List<Photo>? = emptyList()
+    private var favorites = emptySet<String>()
     private val thumbnails = HashMap<String, ByteArray>()
-    private val photos = PhonePhotos({ isAllowed }, { stored }, thumbnails::get)
+    private val photos = PhonePhotos({ isAllowed }, { stored?.map { StoredPhoto(it, it.id in favorites) } }, thumbnails::get)
 
     private fun photo(id: Int, taken: Long = id.toLong(), path: String = "DCIM/$id.jpg") = Photo("$id", path, taken, 5)
 
@@ -85,6 +88,79 @@ class PhonePhotosTest {
         assertEquals(PeerMessage.FilesFailed(FileListFailure(7, Reason.UNREADABLE)), list())
         isAllowed = false
         assertEquals(PeerMessage.FilesFailed(FileListFailure(7, Reason.NO_ACCESS)), list())
+    }
+
+    // Albums
+
+    private fun albumPage(limit: Int = 100, cursor: String? = null): Page<PhotoAlbum> =
+        (photos.albums(AlbumListRequest(8, PageRequest(limit, cursor))) as PeerMessage.Albums).list.also { assertEquals(8, it.id) }.page
+
+    private fun photosIn(album: String): List<Int> =
+        ids((photos.list(PhotoListRequest(7, PageRequest(100), album)) as PeerMessage.Photos).list.page)
+
+    @Test fun theSpecialAlbumsComeFirstThenTheFoldersByName() {
+        val paths = listOf(
+            "Pictures/Google Photos/1.jpg", "DCIM/2.jpg", "Pictures/Screenshots/3.png", "DCIM/Camera/4.jpg", "Download/5.jpg",
+            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/6.jpg", "7.jpg", "Pictures/apple/8.jpg",
+        )
+        stored = paths.mapIndexed { index, path -> photo(index + 1, path = path) }
+        favorites = setOf("2", "4")
+        val page = albumPage()
+        assertEquals(
+            listOf("Recents", "Camera", "Favorites", "Screenshots", "apple", "DCIM", "Download", "Google Photos", "Internal storage", "WhatsApp"),
+            page.items.map { it.name },
+        )
+        assertEquals(listOf(8, 1, 2) + List(7) { 1 }, page.items.map { it.count })
+        assertEquals("the newest", listOf("8", "4", "4", "3"), page.items.take(4).map { it.cover?.id })
+        assertEquals(PhotoAlbum.Kind.entries, page.items.map { it.kind }.distinct())
+        assertNull(page.next)
+        for (album in page.items) assertEquals(album.name, album.count, photosIn(album.id).size)
+        assertEquals(listOf(4, 2), photosIn("/favorites"))
+        assertEquals(listOf(2), photosIn("DCIM"))
+        assertEquals("an album that is gone", emptyList<Int>(), photosIn("DCIM/Trips"))
+    }
+
+    @Test fun foldersThatBelongTogetherAreOneAlbum() {
+        for ((path, name) in listOf(
+            "DCIM/Camera/burst/1.jpg" to "Camera",
+            "dcim/camera/1.jpg" to "Camera",
+            "DCIM/Screenshots/1.jpg" to "Screenshots",
+            "Pictures/Screenshots/Chat/1.jpg" to "Screenshots",
+            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent/1.jpg" to "WhatsApp",
+            "WhatsApp/Media/WhatsApp Images/1.jpg" to "WhatsApp",
+            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Images/1.jpg" to "WhatsApp Business",
+            "Pictures/WhatsApp/1.jpg" to "WhatsApp",
+            "Pictures/Camera/1.jpg" to "Camera",
+        )) assertEquals(path, name, AlbumKey.of(path).name)
+        assertEquals("only the one in DCIM is the camera's", PhotoAlbum.Kind.FOLDER, AlbumKey.of("Pictures/Camera/1.jpg").kind)
+    }
+
+    @Test fun thePagesHaveEveryAlbumOnce() {
+        stored = (1..23).map { photo(it, path = "Pictures/Album ${it % 8}/$it.jpg") } + photo(24, path = "Download/Album 1/24.jpg")
+        val pages = generateSequence(albumPage(limit = 4)) { last -> last.next?.let { albumPage(4, it) } }.toList()
+        assertEquals(listOf(4, 4, 3), pages.map { it.items.size })
+        assertEquals(albumPage().items, pages.flatMap { it.items })
+        assertEquals("two folders with one name stay two", 11, albumPage().items.map { it.id }.distinct().size)
+
+        val first = albumPage(limit = 4)
+        stored = stored?.filterNot { it.path.startsWith("Download/") }
+        assertEquals("the last one of the first page is gone", pages[1].items, albumPage(4, first.next).items)
+    }
+
+    @Test fun aPageOfAlbumsFitsInOneFrame() {
+        stored = (1..200).map { photo(it, path = "Pictures/" + "é".repeat(120) + "$it/" + "é".repeat(120) + ".jpg") }
+        val page = albumPage(limit = 200)
+        assertTrue(page.items.size in 1..199 && page.next != null)
+        assertTrue(photos.albums(AlbumListRequest(8, PageRequest(200))).encode().size <= 65_000)
+    }
+
+    @Test fun recentsAndFavoritesAreThereWithoutPhotos() {
+        assertEquals(listOf("Recents" to 0, "Favorites" to 0), albumPage().items.map { it.name to it.count })
+        assertTrue(albumPage().items.all { it.cover == null })
+        stored = null
+        assertEquals(PeerMessage.FilesFailed(FileListFailure(8, Reason.UNREADABLE)), photos.albums(AlbumListRequest(8, PageRequest(9))))
+        isAllowed = false
+        assertEquals(PeerMessage.FilesFailed(FileListFailure(8, Reason.NO_ACCESS)), photos.albums(AlbumListRequest(8, PageRequest(9))))
     }
 
     @Test fun aThumbnailAlwaysHasAnAnswer() {

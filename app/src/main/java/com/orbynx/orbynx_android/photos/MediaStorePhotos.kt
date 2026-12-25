@@ -31,7 +31,7 @@ internal fun takenSeconds(takenMillis: Long?, modifiedSeconds: Long): Long =
  */
 class MediaStorePhotos(private val resolver: ContentResolver) {
     /** Blocking. `null` if the index can't be read. */
-    fun all(): List<Photo>? {
+    fun all(): List<StoredPhoto>? {
         // "All files access" opens this collection. The one for images has a permission of its own.
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val selection = "${FileColumns.MEDIA_TYPE} = ${FileColumns.MEDIA_TYPE_IMAGE}"
@@ -45,12 +45,12 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
     }
 
     /** In the order of [COLUMNS]. */
-    private fun photo(row: Cursor): Photo? {
+    private fun photo(row: Cursor): StoredPhoto? {
         val name = row.getString(2) ?: return null
         val isTurned = row.getInt(9) % 180 != 0
         val width = pixels(row, if (isTurned) 8 else 7)
         val height = pixels(row, if (isTurned) 7 else 8)
-        return Photo(
+        val photo = Photo(
             id = row.getLong(0).toString(),
             path = row.getString(1).orEmpty() + name, // The folder ends with a slash.
             taken = takenSeconds(if (row.isNull(3)) null else row.getLong(3), row.getLong(4)),
@@ -59,6 +59,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
             width = width.takeIf { height != null },
             height = height.takeIf { width != null },
         )
+        return StoredPhoto(photo, isFavorite = row.getInt(10) != 0)
     }
 
     private fun pixels(row: Cursor, column: Int): Int? = row.getInt(column).takeIf { it in 1..Photo.MAX_PIXELS }
@@ -98,6 +99,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
         val COLUMNS = arrayOf(
             FileColumns._ID, FileColumns.RELATIVE_PATH, FileColumns.DISPLAY_NAME, FileColumns.DATE_TAKEN, FileColumns.DATE_MODIFIED,
             FileColumns.SIZE, FileColumns.MIME_TYPE, FileColumns.WIDTH, FileColumns.HEIGHT, FileColumns.ORIENTATION,
+            FileColumns.IS_FAVORITE,
         )
 
         /** The first that fits in one message. */
