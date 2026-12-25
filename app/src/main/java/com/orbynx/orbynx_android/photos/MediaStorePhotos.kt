@@ -52,7 +52,7 @@ class MediaStorePhotos(private val resolver: ContentResolver) {
         val height = pixels(row, if (isTurned) 7 else 8)
         val photo = Photo(
             id = row.getLong(0).toString(),
-            path = row.getString(1).orEmpty() + name, // The folder ends with a slash.
+            path = row.getString(1).orEmpty().removePrefix("/") + name, // The folder ends with a slash. The top is only that.
             taken = takenSeconds(if (row.isNull(3)) null else row.getLong(3), row.getLong(4)),
             size = maxOf(0, row.getLong(5)),
             type = row.getString(6)?.takeIf { it.length <= Photo.MAX_TYPE_BYTES },
