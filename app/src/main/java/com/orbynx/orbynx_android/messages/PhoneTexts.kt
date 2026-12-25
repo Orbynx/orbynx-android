@@ -8,6 +8,7 @@ import com.orbynx.orbynx_android.communication.ConversationList
 import com.orbynx.orbynx_android.communication.ConversationListRequest
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.orbynx.orbynx_android.communication.MarkReadRequest
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
 import com.orbynx.orbynx_android.communication.Photo
@@ -21,14 +22,17 @@ import com.orbynx.orbynx_android.communication.encodedSize
 import com.orbynx.orbynx_android.communication.firstPage
 import com.orbynx.orbynx_android.shared.printable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.transform
 
@@ -71,6 +75,16 @@ interface TextStore {
 }
 
 /**
+ * Up to where Macs have seen each conversation. The system lets only the app
+ * for texts mark them as read, so Orbynx remembers it by itself, also after a
+ * restart. It holds no names, numbers or texts.
+ */
+interface ReadMarks {
+    operator fun get(thread: Long): String?
+    operator fun set(thread: Long, position: String)
+}
+
+/**
  * This phone's SMS: lists and searches the conversations, and sends new ones.
  * Pictures and group chats (MMS) and RCS chats are not part of it.
  *
@@ -78,10 +92,14 @@ interface TextStore {
  */
 class PhoneTexts(
     private val store: TextStore,
+    private val marks: ReadMarks,
     /** Sends one text, and returns why it failed. */
     private val send: suspend (number: String, text: String) -> SendTextResult.Failure?,
 ) {
     private val access = MutableStateFlow(false)
+
+    /** A Mac's user has read something. */
+    private val marked = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** The system doesn't tell when the user allows it. Call it when that may have happened. */
     fun checkAccess(): Boolean = store.isAllowed().also { access.value = it }
@@ -93,7 +111,7 @@ class PhoneTexts(
         emitAll(
             access.flatMapLatest { isAllowed ->
                 if (!isAllowed) return@flatMapLatest flowOf(TextsChange(access = false))
-                store.changes().onStart { emit(Unit) }.conflate().transform {
+                merge(store.changes(), marked).onStart { emit(Unit) }.conflate().transform {
                     emit(TextsChange(access = true))
                     delay(PAUSE_MILLIS)
                 }
@@ -120,7 +138,7 @@ class PhoneTexts(
                 found == null -> texts
                 else -> texts.filter { it.id in found }.ifEmpty { texts.takeIf { recipients.any { it.matches(query.orEmpty()) } } }
             }
-            shown?.maxByOrNull { it.position }?.let { Thread(it, recipients, texts.count(StoredText::isUnread)) }
+            shown?.maxByOrNull { it.position }?.let { Thread(it, recipients, unread(texts)) }
         }.sortedByDescending { it.position }
         val rest = all.after(request.page) { it.position } ?: return@answer null
         val contents = store.contents(rest.take(request.page).map { it.text.id }) ?: return@answer null
@@ -158,6 +176,24 @@ class PhoneTexts(
         } ?: all
         val page = firstPage(rest, request.page, all.size, Contact::encodedSize, { "${it.name}\n${it.number}" }) { it }
         return PeerMessage.Contacts(ContactList(request.id, page))
+    }
+
+    /** Blocking. A mark never goes back, and one for a text that is gone changes nothing. */
+    fun markRead(request: MarkReadRequest) {
+        val thread = request.conversation.toLongOrNull() ?: return
+        val seen = store.texts(thread)?.find { it.id.toString() == request.text }?.position ?: return
+        synchronized(marks) { // Several Macs may do this at once.
+            val last = marks[thread]?.let(Position::parse)
+            if (last != null && seen <= last) return
+            marks[thread] = seen.toString()
+        }
+        marked.tryEmit(Unit)
+    }
+
+    /** How many texts of one conversation neither this phone's app for texts nor a Mac has shown. */
+    private fun unread(texts: List<StoredText>): Int {
+        val seen = marks[texts.first().thread]?.let(Position::parse)
+        return texts.count { it.isUnread && (seen == null || it.position > seen) }
     }
 
     /** Sends a valid request. It always has an answer, after the mobile network has said something. */

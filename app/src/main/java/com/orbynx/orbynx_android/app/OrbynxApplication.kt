@@ -23,6 +23,7 @@ import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.messages.PhoneTexts
+import com.orbynx.orbynx_android.messages.SavedReadMarks
 import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.messages.TextSender
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
@@ -68,7 +69,7 @@ class OrbynxApplication : Application() {
     }
 
     val storedTexts by lazy { SystemTexts(this) }
-    val texts by lazy { PhoneTexts(storedTexts, TextSender(this)::send) }
+    val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
     /** What Macs can subscribe to, by topic, except for the notifications and texts. */
     val reports by lazy {

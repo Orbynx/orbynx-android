@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Telephony
 import android.provider.Telephony.Sms
+import androidx.core.content.edit
 import com.orbynx.orbynx_android.communication.Contact
 import com.orbynx.orbynx_android.communication.Text
 import kotlinx.coroutines.channels.awaitClose
@@ -16,7 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 
-/** Android's list of texts and contacts. Only the app for texts may change them, so Orbynx can't mark one as read. */
+/** Android's list of texts and contacts. Only the app for texts may change them, so Orbynx can't mark one as read there. See [ReadMarks]. */
 class SystemTexts(private val context: Context) : TextStore {
     override fun isAllowed() = PERMISSIONS_FOR_TEXTS.all(::has)
 
@@ -107,4 +108,13 @@ class SystemTexts(private val context: Context) : TextStore {
         /** What to ask this phone's user for. */
         val PERMISSIONS = (PERMISSIONS_FOR_TEXTS + Manifest.permission.READ_CONTACTS).toTypedArray()
     }
+}
+
+/** Kept in the app's preferences. */
+class SavedReadMarks(context: Context) : ReadMarks {
+    private val preferences = context.getSharedPreferences("read-texts", Context.MODE_PRIVATE)
+
+    override fun get(thread: Long): String? = preferences.getString(thread.toString(), null)
+
+    override fun set(thread: Long, position: String) = preferences.edit { putString(thread.toString(), position) }
 }

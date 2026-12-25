@@ -6,6 +6,7 @@ import com.orbynx.orbynx_android.communication.Conversation
 import com.orbynx.orbynx_android.communication.ConversationListRequest
 import com.orbynx.orbynx_android.communication.FileListFailure
 import com.orbynx.orbynx_android.communication.FileListFailure.Reason
+import com.orbynx.orbynx_android.communication.MarkReadRequest
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PageRequest
 import com.orbynx.orbynx_android.communication.PeerMessage
@@ -57,10 +58,18 @@ class PhoneTextsTest {
         }
     }
 
+    /** Survives a restart of the app, like the preferences. */
+    private class FakeMarks : ReadMarks {
+        val saved = HashMap<Long, String>()
+        override fun get(thread: Long) = saved[thread]
+        override fun set(thread: Long, position: String) = saved.set(thread, position)
+    }
+
     private val store = FakeStore()
+    private val marks = FakeMarks()
     private val sent = ArrayList<Pair<String, String>>()
     private var failure: SendTextResult.Failure? = null
-    private val texts = PhoneTexts(store) { number, text ->
+    private val texts = PhoneTexts(store, marks) { number, text ->
         sent += number to text
         failure
     }
@@ -218,6 +227,59 @@ class PhoneTextsTest {
         store.allowed = false
         assertEquals(SendTextResult(4, failure = SendTextResult.Failure.NO_ACCESS), texts.send(SendTextRequest(4, "+15550100", "Hi")))
         assertEquals("never without access", 3, sent.size)
+    }
+
+    // Read on a Mac
+
+    private fun unread(texts: PhoneTexts = this.texts) =
+        (texts.conversations(ConversationListRequest(1, PageRequest(100))) as PeerMessage.Conversations).list.page.items.associate { it.id to it.unread }
+
+    @Test fun whatAMacHasShownIsReadAlsoAfterARestart() {
+        fillInbox()
+        assertEquals(mapOf("3" to 2, "1" to 0, "2" to 1), unread())
+        texts.markRead(MarkReadRequest("3", "5"))
+        assertEquals(mapOf("3" to 0, "1" to 0, "2" to 1), unread())
+        assertEquals("the app was restarted", 0, unread(PhoneTexts(store, marks) { _, _ -> null })["3"])
+
+        store.add(6, thread = 3, "+15550100", "Are you there?", isUnread = true)
+        assertEquals("only the new one", 1, unread()["3"])
+    }
+
+    /** One that arrived meanwhile was not on the Mac's screen yet. */
+    @Test fun onlyTextsUpToTheSeenOneAreRead() {
+        fillInbox()
+        texts.markRead(MarkReadRequest("3", "4"))
+        assertEquals(1, unread()["3"])
+        texts.markRead(MarkReadRequest("3", "5"))
+        texts.markRead(MarkReadRequest("3", "4")) // Another Mac is behind.
+        assertEquals("it never goes back", 0, unread()["3"])
+    }
+
+    @Test fun aMarkForATextThatIsNotThereChangesNothing() {
+        fillInbox()
+        for ((conversation, text) in listOf("3" to "2", "3" to "99", "9" to "5", "a" to "5", "3" to "a")) {
+            texts.markRead(MarkReadRequest(conversation, text))
+        }
+        store.broken = true
+        texts.markRead(MarkReadRequest("3", "5"))
+        store.broken = false
+        assertTrue(marks.saved.isEmpty())
+        assertEquals(2, unread()["3"])
+    }
+
+    @Test fun everyMacIsToldThatSomethingWasReadButOnlyOnce() = runTest {
+        fillInbox()
+        val told = ArrayList<TextsChange>()
+        backgroundScope.launch { texts.changes().collect(told::add) }
+        advanceTimeBy(1_000)
+        assertEquals(1, told.size)
+        texts.markRead(MarkReadRequest("3", "5"))
+        advanceTimeBy(1_000)
+        assertEquals(2, told.size)
+        // Otherwise a Mac that marks after each change would do it forever.
+        texts.markRead(MarkReadRequest("3", "5"))
+        advanceTimeBy(1_000)
+        assertEquals(2, told.size)
     }
 
     // Changes
