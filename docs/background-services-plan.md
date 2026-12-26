@@ -1,6 +1,6 @@
 # Plan: one foreground service, and sessions without features
 
-For `orbynx-android`. Written 2026-12-26. Nothing in it is built yet.
+For `orbynx-android`. Written 2026-12-26. Steps 1 to 7 are built. Step 8, a real phone, is open.
 
 This is a refactor. The messages, limits and timings that the Mac sees stay the same, so `orbynx-mac` and `orbynx-shared` don't change.
 
