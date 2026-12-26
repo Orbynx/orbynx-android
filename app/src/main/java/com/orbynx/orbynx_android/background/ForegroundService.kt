@@ -14,6 +14,14 @@ import android.os.IBinder
 import android.os.PowerManager
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.OrbynxApplication
+import com.orbynx.orbynx_android.background.services.BackgroundService
+import com.orbynx.orbynx_android.background.services.FileService
+import com.orbynx.orbynx_android.background.services.NotificationService
+import com.orbynx.orbynx_android.background.services.PhotoService
+import com.orbynx.orbynx_android.background.services.PresenceService
+import com.orbynx.orbynx_android.background.services.ReportService
+import com.orbynx.orbynx_android.background.services.TextService
+import com.orbynx.orbynx_android.background.services.TransferService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
