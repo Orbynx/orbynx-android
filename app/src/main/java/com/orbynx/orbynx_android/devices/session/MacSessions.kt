@@ -3,28 +3,22 @@ package com.orbynx.orbynx_android.devices.session
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.NotificationLimits
-import com.orbynx.orbynx_android.communication.PhotoLimits
 import com.orbynx.orbynx_android.communication.SecureChannelError
 import com.orbynx.orbynx_android.communication.TextLimits
 import com.orbynx.orbynx_android.communication.isValid
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
-import com.orbynx.protocol.AlbumListRequest
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
-import com.orbynx.protocol.FileListRequest
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PeerMessage.ContentCase
-import com.orbynx.protocol.PhotoListRequest
 import com.orbynx.protocol.SendTextRequest
 import com.orbynx.protocol.SendTextResult
 import com.orbynx.protocol.Subscribe
-import com.orbynx.protocol.Thumbnail
-import com.orbynx.protocol.ThumbnailRequest
 import com.orbynx.protocol.empty
 import com.orbynx.protocol.helloOrNull
 import com.orbynx.protocol.peerMessage
@@ -85,9 +79,6 @@ class MacSessions(
         /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
         val subscriptions = MutableSharedFlow<Set<Subscribe.Topic>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-        /** Folders the Mac asked for and has not got yet. The newest matter most: its user has moved on from the others. */
-        val fileRequests = Channel<FileListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
-
         /** Files the Mac asked for, in this order. The first is being sent, and the first urgent one. One that the Mac cancels disappears. */
         val downloads = MutableStateFlow<List<FileDownloadRequest>>(emptyList())
 
@@ -97,21 +88,10 @@ class MacSessions(
         /** Those without an answer yet. */
         val openNotificationRequests = AtomicInteger()
 
-        /** Pages of the photos, like [fileRequests]. */
-        val photoRequests = Channel<PhotoListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
-
-        /** Pages of the albums, like [fileRequests]. */
-        val albumRequests = Channel<AlbumListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
-
-        val thumbnailRequests = Channel<ThumbnailRequest>(Channel.UNLIMITED)
-
-        /** Those without an answer yet. */
-        val openThumbnailRequests = AtomicInteger()
-
-        /** Pages of the conversations, the texts in one, or the contacts, like [fileRequests]. */
+        /** Pages of the conversations, the texts in one, or the contacts, the newest of them. */
         val textRequests = Channel<PeerMessage>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
 
-        /** What the Mac's user has seen, like [fileRequests]. */
+        /** What the Mac's user has seen. */
         val readMarks = Channel<MarkReadRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
 
         /** Texts to send, in the Mac's order. None may get lost. */
@@ -148,8 +128,7 @@ class MacSessions(
     /**
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
-     * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
-     * folders it asks for, [answerPhotos] the photos, [answerTexts] the texts,
+     * heartbeat. The features answer what the Mac asks for, [answerTexts] the texts,
      * [sendFiles] the files it downloads, and [answerNotifications] does what
      * it wants with the notifications.
      */
@@ -226,10 +205,6 @@ class MacSessions(
             when (message.contentCase) {
                 ContentCase.PING -> session.channel.send(PONG)
                 ContentCase.SUBSCRIBE -> session.subscriptions.tryEmit(message.subscribe.topicsList.toSet())
-                ContentCase.LIST_FILES -> {
-                    requireContract(message.listFiles.hasPage())
-                    session.fileRequests.trySend(message.listFiles)
-                }
                 ContentCase.DOWNLOAD_FILE -> {
                     val open = session.downloads.value
                     requireContract(open.size < FileLimits.MAX_OPEN && open.none { it.id == message.downloadFile.id })
@@ -249,18 +224,6 @@ class MacSessions(
                     session.request(message)
                 }
                 ContentCase.LOAD_IMAGE -> session.request(message)
-                ContentCase.LIST_PHOTOS -> {
-                    requireContract(message.listPhotos.hasPage())
-                    session.photoRequests.trySend(message.listPhotos)
-                }
-                ContentCase.LIST_ALBUMS -> {
-                    requireContract(message.listAlbums.hasPage())
-                    session.albumRequests.trySend(message.listAlbums)
-                }
-                ContentCase.LOAD_THUMBNAIL -> {
-                    requireContract(session.openThumbnailRequests.incrementAndGet() <= PhotoLimits.MAX_OPEN_THUMBNAILS)
-                    session.thumbnailRequests.trySend(message.loadThumbnail)
-                }
                 ContentCase.LIST_CONVERSATIONS -> {
                     requireContract(message.listConversations.hasPage())
                     session.textRequests.trySend(message)
@@ -308,42 +271,6 @@ class MacSessions(
      * publish at a time, with different topics.
      */
     suspend fun publish(publishers: Map<Subscribe.Topic, Flow<PeerMessage>>) = forEachSession { publish(it, publishers) }
-
-    /**
-     * Answers every connected Mac that asks for a folder, until cancelled.
-     * [list] always has an answer. Apart from [answer], because a slow folder
-     * must not hold up the heartbeat. Otherwise the same rules as [publish].
-     */
-    suspend fun answerFiles(list: suspend (FileListRequest) -> PeerMessage) = forEachSession { session ->
-        for (request in session.fileRequests) session.channel.send(list(request))
-    }
-
-    /**
-     * Answers every connected Mac that asks for albums or photos, until
-     * cancelled. [albums], [list] and [thumbnail] always have an answer.
-     * Several thumbnails are made at a time. Otherwise the same rules as
-     * [publish].
-     */
-    suspend fun answerPhotos(
-        albums: suspend (AlbumListRequest) -> PeerMessage,
-        list: suspend (PhotoListRequest) -> PeerMessage,
-        thumbnail: suspend (ThumbnailRequest) -> Thumbnail,
-    ) = forEachSession { session ->
-        coroutineScope {
-            launch { for (request in session.albumRequests) session.channel.send(albums(request)) }
-            launch { for (request in session.photoRequests) session.channel.send(list(request)) }
-            repeat(THUMBNAILS_AT_ONCE) {
-                launch {
-                    for (request in session.thumbnailRequests) {
-                        val answer = thumbnail(request)
-                        // Before the answer, because the Mac may ask for the next one at once.
-                        session.openThumbnailRequests.decrementAndGet()
-                        session.channel.send(peerMessage { this.thumbnail = answer })
-                    }
-                }
-            }
-        }
-    }
 
     /**
      * Sends every connected Mac the files it asks for, one after the other,
@@ -481,7 +408,6 @@ class MacSessions(
         const val GOODBYE_MILLIS = 1_000L
         const val MAX_STRANGERS = 4
         const val MAX_FILE_REQUESTS = 8
-        const val THUMBNAILS_AT_ONCE = 4
         const val SENDING_LINGER_MILLIS = 1_000L
     }
 }

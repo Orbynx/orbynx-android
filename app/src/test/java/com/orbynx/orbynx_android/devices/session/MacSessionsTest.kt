@@ -1,5 +1,8 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.background.services.answering
+import com.orbynx.orbynx_android.background.services.testFileService
+import com.orbynx.orbynx_android.background.services.testPhotoService
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.NOT_LINKED
@@ -99,7 +102,13 @@ class MacSessionsTest {
     private val publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery, Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)
     private var sessions = sessions()
 
-    private fun sessions(vararg features: MacFeature) = MacSessions(devices, { phone }, features.toList()) {
+    /** With the limits and checks of the real services. */
+    private fun sessions(
+        files: MacFeature = testFileService(),
+        photos: MacFeature = testPhotoService(),
+    ) = sessionsOf(feature(publishers = publishers), files, photos)
+
+    private fun sessionsOf(vararg features: MacFeature) = MacSessions(devices, { phone }, features.toList()) {
         handshakes += 1
         handshake()
     }
@@ -107,12 +116,6 @@ class MacSessionsTest {
     private fun feature(vararg lines: RequestLine, publishers: Map<Subscribe.Topic, Flow<PeerMessage>> = emptyMap()) = object : MacFeature {
         override val lines = lines.toList()
         override val publishers = publishers
-    }
-
-    /** With both background services: one answers the Macs, the other publishes to them. */
-    private fun test(body: suspend TestScope.() -> Unit) = runTest {
-        backgroundScope.launch { sessions.publish(publishers) }
-        body()
     }
 
     private suspend fun connected() = sessions.connected.first()
@@ -138,7 +141,7 @@ class MacSessionsTest {
 
     // Opening
 
-    @Test fun aLinkedMacGetsASession() = test {
+    @Test fun aLinkedMacGetsASession() = runTest {
         devices.trust(mac.copy { name = "Old name"; os = "macOS 26.0" }, key)
         val (channel, job) = visit()
         assertTrue("this phone says nothing first", channel.sent.value.isEmpty())
@@ -161,7 +164,7 @@ class MacSessionsTest {
         assertEquals("it stays linked", 1, dao.rows.value.size)
     }
 
-    @Test fun aMacThatIsNotLinkedIsToldSoAfterItsHello() = test {
+    @Test fun aMacThatIsNotLinkedIsToldSoAfterItsHello() = runTest {
         devices.trust(mac, ByteArray(32) { 9 }) // The same id with another key.
         val (channel, job) = visit()
         assertTrue(channel.sent.value.isEmpty())
@@ -172,7 +175,7 @@ class MacSessionsTest {
         assertEquals("Studio", dao.rows.value.single().name)
     }
 
-    @Test fun aLinkedKeyNeedsItsOwnIdAndAValidDescription() = test {
+    @Test fun aLinkedKeyNeedsItsOwnIdAndAValidDescription() = runTest {
         devices.trust(mac, key)
         for (device in listOf(mac.copy { id = "mac-2" }, mac.copy { kind = DeviceDescription.Kind.KIND_PHONE }, mac.copy { clearKind() }, mac.copy { name = " " }, mac.copy { name = "a\u202Eb" })) {
             val (channel, job) = visit()
@@ -184,7 +187,7 @@ class MacSessionsTest {
         }
     }
 
-    @Test fun helloMustComeFirst() = test {
+    @Test fun helloMustComeFirst() = runTest {
         devices.trust(mac, key)
         val others = listOf(
             PING, NOT_LINKED, PAIR_CONFIRM, pairRequested(UUID.randomUUID(), mac),
@@ -197,13 +200,13 @@ class MacSessionsTest {
         }
     }
 
-    @Test fun aFailedHandshakeEndsOnlyThatVisit() = test {
+    @Test fun aFailedHandshakeEndsOnlyThatVisit() = runTest {
         handshake = { throw SecureChannelError.HandshakeFailed() }
         sessions.answer(TCPConnection(Socket()))
         connect().second.cancel()
     }
 
-    @Test fun aFailureToSaveEndsOnlyThatSession() = test {
+    @Test fun aFailureToSaveEndsOnlyThatSession() = runTest {
         devices.trust(mac, key)
         dao.beforeDescribe = { throw IllegalStateException("disk full") }
         val (channel, job) = visit()
@@ -220,7 +223,7 @@ class MacSessionsTest {
 
     // While it is open
 
-    @Test fun otherMessagesEndTheSession() = test {
+    @Test fun otherMessagesEndTheSession() = runTest {
         for (message in listOf(peerMessage { hello = mac }, PONG, PAIR_ACCEPT, files(1), start(1), data(1, 1), fileEnded(1))) {
             val (channel, job) = connect()
             channel.says(message)
@@ -230,7 +233,7 @@ class MacSessionsTest {
         }
     }
 
-    @Test fun silenceEndsTheSession() = test {
+    @Test fun silenceEndsTheSession() = runTest {
         val (channel, job) = connect()
         repeat(10) {
             advanceTimeBy(24_000)
@@ -244,7 +247,7 @@ class MacSessionsTest {
         assertTrue(connected().isEmpty())
     }
 
-    @Test fun aNewSessionReplacesTheOldOne() = test {
+    @Test fun aNewSessionReplacesTheOldOne() = runTest {
         val (old, oldJob) = connect()
         val (new, newJob) = connect()
         oldJob.join()
@@ -254,7 +257,7 @@ class MacSessionsTest {
         newJob.cancel()
     }
 
-    @Test fun twoMacsCanBeConnected() = test {
+    @Test fun twoMacsCanBeConnected() = runTest {
         val (_, firstJob) = connect()
         val otherKey = ByteArray(32) { 8 }
         devices.trust(mac.copy { id = "mac-2" }, otherKey)
@@ -272,7 +275,7 @@ class MacSessionsTest {
 
     private fun battery(level: Int) = peerMessage { battery = batteryStatus(level, BatteryStatus.State.STATE_DISCHARGING) }
 
-    @Test fun aMacGetsOnlyWhatItSubscribedTo() = test {
+    @Test fun aMacGetsOnlyWhatItSubscribedTo() = runTest {
         val (channel, job) = connect()
         battery.value = battery(49)
         runCurrent()
@@ -292,7 +295,7 @@ class MacSessionsTest {
         assertEquals("nobody listens any more", 0, battery.subscriptionCount.value)
     }
 
-    @Test fun subscribingAgainReplacesAndRefreshes() = test {
+    @Test fun subscribingAgainReplacesAndRefreshes() = runTest {
         val (channel, job) = connect()
         val both = subscribed(Subscribe.Topic.TOPIC_BATTERY, Subscribe.Topic.TOPIC_SCREEN_TIME)
         repeat(2) {
@@ -311,7 +314,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun aMacThatLeavesEndsItsSubscription() = test {
+    @Test fun aMacThatLeavesEndsItsSubscription() = runTest {
         for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(NOT_LINKED) })) {
             val (channel, job) = connect()
             channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
@@ -325,7 +328,7 @@ class MacSessionsTest {
         }
     }
 
-    @Test fun aReportThatCannotBeSentEndsTheSession() = test {
+    @Test fun aReportThatCannotBeSentEndsTheSession() = runTest {
         val (channel, job) = connect()
         channel.failsToSend = battery.value
         channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
@@ -333,25 +336,17 @@ class MacSessionsTest {
         assertTrue(connected().isEmpty())
     }
 
-    @Test fun theHeartbeatDoesNotNeedThePublisher() = runTest {
+    @Test fun theHeartbeatDoesNotNeedAReport() = runTest {
         val (channel, job) = connect()
+        channel.stuckMessage = battery.value
         channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY))
         channel.says(PING)
         runCurrent()
         assertEquals(listOf(peerMessage { hello = phone }, PONG), channel.sent.value)
-
-        val publishing = launch { sessions.publish(publishers) }
-        runCurrent()
-        assertEquals("the subscription was kept", battery.value, channel.sent.value.last())
-
-        publishing.cancel()
-        runCurrent()
-        assertEquals(0, battery.subscriptionCount.value)
-        assertEquals("the session goes on", setOf("mac-1"), connected())
         job.cancel()
     }
 
-    @Test fun oneBrokenSessionDoesNotStopTheOthers() = test {
+    @Test fun oneBrokenSessionDoesNotStopTheOthers() = runTest {
         val (broken, brokenJob) = connect()
         val otherKey = ByteArray(32) { 8 }
         devices.trust(mac.copy { id = "mac-2" }, otherKey)
@@ -375,43 +370,43 @@ class MacSessionsTest {
     private fun listFiles(id: Int) = peerMessage { listFiles = fileListRequest(id, "DCIM", pageRequest(100)) }
     private fun files(id: Int) = peerMessage { files = fileList(id, Page(emptyList(), total = 0)) }
 
-    @Test fun aMacGetsTheFoldersItAsksFor() = test {
-        val (channel, job) = connect()
-        channel.says(listFiles(1)) // Kept until the service runs.
-        runCurrent()
-        assertEquals(1, channel.sent.value.size)
+    private fun folders(answer: suspend (Int) -> PeerMessage) =
+        testFileService().answering(ContentCase.LIST_FILES) { answer(it.listFiles.id) }
 
-        val service = launch { sessions.answerFiles { files(it.id) } }
+    @Test fun aMacGetsTheFoldersItAsksFor() = runTest {
+        sessions = sessions(files = folders(::files))
+        val (channel, job) = connect()
+        channel.says(listFiles(1))
         channel.says(listFiles(2))
         runCurrent()
         assertEquals(listOf(files(1), files(2)), channel.sent.value.drop(1))
-        service.cancel()
-        runCurrent()
         assertEquals("the session goes on", setOf("mac-1"), connected())
         job.cancel()
     }
 
-    @Test fun aSlowFolderDoesNotHoldUpTheHeartbeat() = test {
+    @Test fun aSlowFolderDoesNotHoldUpTheHeartbeat() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        sessions = sessions(files = folders {
+            disk.await()
+            files(it)
+        })
         val (channel, job) = connect()
-        val service = launch { sessions.answerFiles { awaitCancellation() } }
         channel.says(listFiles(0))
         runCurrent()
         for (id in 1..100) channel.says(listFiles(id))
         channel.says(PING)
         runCurrent()
         assertEquals(PONG, channel.sent.value.last())
-        service.cancel()
 
         // Only the newest are still worth an answer.
-        val next = launch { sessions.answerFiles { files(it.id) } }
+        disk.complete(Unit)
         runCurrent()
-        assertEquals((93..100).map(::files), channel.sent.value.drop(2))
-        next.cancel()
+        assertEquals(listOf(files(0)) + (93..100).map(::files), channel.sent.value.drop(2))
         job.cancel()
     }
 
-    @Test fun anAnswerThatCannotBeSentEndsOnlyThatSession() = test {
-        val service = launch { sessions.answerFiles { files(it.id) } }
+    @Test fun anAnswerThatCannotBeSentEndsOnlyThatSession() = runTest {
+        sessions = sessions(files = folders(::files))
         val (channel, job) = connect()
         channel.failsToSend = files(1)
         channel.says(listFiles(1))
@@ -421,12 +416,11 @@ class MacSessionsTest {
         again.says(listFiles(2))
         runCurrent()
         assertEquals(files(2), again.sent.value.last())
-        service.cancel()
         againJob.cancel()
     }
 
     /** Protocol Buffers read a request without its page like any other. */
-    @Test fun aRequestWithoutItsPageEndsTheSession() = test {
+    @Test fun aRequestWithoutItsPageEndsTheSession() = runTest {
         val requests = listOf(
             peerMessage { listFiles = listFiles(1).listFiles.copy { clearPage() } },
             peerMessage { listPhotos = PhotoListRequest.getDefaultInstance() },
@@ -451,27 +445,33 @@ class MacSessionsTest {
     private fun loadThumbnail(id: Int) = peerMessage { loadThumbnail = thumbnailRequest(id, "$id") }
     private fun preview(id: Int) = peerMessage { thumbnail = thumbnail(id, byteArrayOf(1)) }
 
-    @Test fun aMacGetsThePhotosItAsksFor() = test {
+    @Test fun aMacGetsThePhotosItAsksFor() = runTest {
+        sessions = sessions(
+            photos = testPhotoService()
+                .answering(ContentCase.LIST_ALBUMS) { albums(it.listAlbums.id) }
+                .answering(ContentCase.LIST_PHOTOS) { photos(it.listPhotos.id) }
+                .answering(ContentCase.LOAD_THUMBNAIL) { preview(it.loadThumbnail.id) },
+        )
         val (channel, job) = connect()
-        channel.says(peerMessage { listAlbums = albumListRequest(2, pageRequest(100)) }) // Kept until the service runs.
+        channel.says(peerMessage { listAlbums = albumListRequest(2, pageRequest(100)) })
         channel.says(peerMessage { listPhotos = photoListRequest(1, pageRequest(100), "DCIM") })
-        val service = launch { sessions.answerPhotos({ albums(it.id) }, { photos(it.id) }, { preview(it.id).thumbnail }) }
         runCurrent()
         repeat(40) {
             channel.says(loadThumbnail(it))
             runCurrent()
         }
         assertEquals(listOf(albums(2), photos(1)) + (0..39).map(::preview), channel.sent.value.drop(1))
-        service.cancel()
-        runCurrent()
         assertEquals("the session goes on", setOf("mac-1"), connected())
         job.cancel()
     }
 
-    @Test fun aSlowAnswerHoldsUpNothingElseAndTooManyEndTheSession() = test {
-        val service = launch {
-            sessions.answerPhotos({ awaitCancellation() }, { photos(it.id) }) { if (it.id == 1) awaitCancellation() else preview(it.id).thumbnail }
-        }
+    @Test fun aSlowAnswerHoldsUpNothingElseAndTooManyEndTheSession() = runTest {
+        sessions = sessions(
+            photos = testPhotoService()
+                .answering(ContentCase.LIST_ALBUMS) { awaitCancellation() }
+                .answering(ContentCase.LIST_PHOTOS) { photos(it.listPhotos.id) }
+                .answering(ContentCase.LOAD_THUMBNAIL) { if (it.loadThumbnail.id == 2) preview(2) else awaitCancellation() },
+        )
         val (channel, job) = connect()
         channel.says(peerMessage { listAlbums = albumListRequest(4, pageRequest(100)) })
         for (id in 1..2) channel.says(loadThumbnail(id))
@@ -479,8 +479,6 @@ class MacSessionsTest {
         channel.says(PING)
         runCurrent()
         assertEquals(setOf(preview(2), photos(3), PONG), channel.sent.value.drop(1).toSet())
-        service.cancel()
-        runCurrent()
         for (id in 4..18) channel.says(loadThumbnail(id))
         runCurrent()
         assertEquals("16 are open", setOf("mac-1"), connected())
@@ -496,7 +494,7 @@ class MacSessionsTest {
     private fun sendText(request: Int, to: String = "+15550100") = peerMessage { sendText = sendTextRequest(request, to, "Hi") }
     private fun textSent(request: Int) = peerMessage { textResult = sendTextResult(request, "3") }
 
-    @Test fun listsAndSendsTexts() = test {
+    @Test fun listsAndSendsTexts() = runTest {
         val (channel, job) = connect()
         channel.says(listTexts(1)) // Kept until the service runs, like the next one.
         channel.says(sendText(1))
@@ -517,7 +515,7 @@ class MacSessionsTest {
     }
 
     /** Sending waits for the mobile network. */
-    @Test fun aSlowTextHoldsUpOnlyOtherTextsAndTooManyEndTheSession() = test {
+    @Test fun aSlowTextHoldsUpOnlyOtherTextsAndTooManyEndTheSession() = runTest {
         val started = ArrayList<Int>()
         val service = launch {
             sessions.answerTexts({ noTexts(9) }, {}) {
@@ -538,7 +536,7 @@ class MacSessionsTest {
         service.cancel()
     }
 
-    @Test fun aTextOutsideTheContractIsNeverSent() = test {
+    @Test fun aTextOutsideTheContractIsNeverSent() = runTest {
         val service = launch { sessions.answerTexts({ noTexts(1) }, {}) { error("sent") } }
         for (to in listOf("", "12", "AD-MYBANK", "+1 555", "*123#", "1".repeat(21))) {
             val (channel, job) = connect()
@@ -550,7 +548,7 @@ class MacSessionsTest {
     }
 
     /** Without this, a conversation that was read on a Mac stays unread. */
-    @Test fun remembersWhatAMacsUserHasSeen() = test {
+    @Test fun remembersWhatAMacsUserHasSeen() = runTest {
         val seen = ArrayList<MarkReadRequest>()
         val service = launch { sessions.answerTexts({ noTexts(1) }, { seen += it }) { awaitCancellation() } }
         val (channel, job) = connect()
@@ -573,7 +571,7 @@ class MacSessionsTest {
     private fun clear(request: Int) = peerMessage { dismissNotifications = dismissNotifications(request, listOf("a".repeat(32))) }
     private fun done(request: Int) = peerMessage { notificationResult = notificationResult(request) }
 
-    @Test fun commandsAndPicturesAreAnsweredInOrder() = test {
+    @Test fun commandsAndPicturesAreAnsweredInOrder() = runTest {
         val (channel, job) = connect()
         channel.says(clear(1)) // Kept until the service runs.
         channel.says(peerMessage { loadImage = imageRequest("x") })
@@ -590,7 +588,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun aSlowCommandDoesNotHoldUpTheHeartbeatAndTooManyEndTheSession() = test {
+    @Test fun aSlowCommandDoesNotHoldUpTheHeartbeatAndTooManyEndTheSession() = runTest {
         val service = launch { sessions.answerNotifications({ awaitCancellation() }, { notificationImage(it) }) }
         val (channel, job) = connect()
         for (request in 1..16) channel.says(clear(request))
@@ -603,7 +601,7 @@ class MacSessionsTest {
         service.cancel()
     }
 
-    @Test fun aCommandOutsideTheContractEndsTheSession() = test {
+    @Test fun aCommandOutsideTheContractEndsTheSession() = runTest {
         val commands = listOf(
             peerMessage { dismissNotifications = dismissNotifications(1, emptyList()) },
             peerMessage { pressNotification = pressNotification(1, "", "", 0) },
@@ -635,7 +633,7 @@ class MacSessionsTest {
 
     private fun answer(id: Int) = listOf(start(id), data(id, 1), data(id, 2), data(id, 3), fileEnded(id))
 
-    @Test fun filesAreSentOneAfterTheOther() = test {
+    @Test fun filesAreSentOneAfterTheOther() = runTest {
         val (channel, job) = connect()
         channel.says(download(1)) // Kept until the service runs.
         channel.says(download(2))
@@ -651,7 +649,7 @@ class MacSessionsTest {
     }
 
     /** Someone is waiting to see a photo, while a long film is on its way. */
-    @Test fun anUrgentFileDoesNotWaitForTheOthers() = test {
+    @Test fun anUrgentFileDoesNotWaitForTheOthers() = runTest {
         val (channel, job) = connect()
         val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..2) channel.says(download(id))
@@ -672,7 +670,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun theHeartbeatGoesOnDuringADownload() = test {
+    @Test fun theHeartbeatGoesOnDuringADownload() = runTest {
         val (channel, job) = connect()
         val service = launch { sessions.sendFiles(::slowFile) }
         channel.says(download(1))
@@ -684,7 +682,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun aCancelledDownloadStopsWithoutEndingTheSession() = test {
+    @Test fun aCancelledDownloadStopsWithoutEndingTheSession() = runTest {
         val (channel, job) = connect()
         val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..3) channel.says(download(id))
@@ -700,7 +698,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun tooManyDownloadsOrTheSameTwiceEndTheSession() = test {
+    @Test fun tooManyDownloadsOrTheSameTwiceEndTheSession() = runTest {
         for (ids in listOf(1..17, listOf(1, 1))) {
             val (channel, job) = connect()
             ids.forEach { channel.says(download(it)) }
@@ -716,7 +714,7 @@ class MacSessionsTest {
         job.cancel()
     }
 
-    @Test fun aMacThatLeavesEndsItsDownloads() = test {
+    @Test fun aMacThatLeavesEndsItsDownloads() = runTest {
         val service = launch { sessions.sendFiles(::slowFile) }
         val (channel, job) = connect()
         channel.says(download(1))
@@ -738,7 +736,7 @@ class MacSessionsTest {
     }
 
     /** It keeps the phone awake, so it must end, but not between two files. */
-    @Test fun itTellsWhetherFilesAreBeingSent() = test {
+    @Test fun itTellsWhetherFilesAreBeingSent() = runTest {
         val changes = ArrayList<Pair<Long, Boolean>>()
         backgroundScope.launch { sessions.isSending.collect { changes += currentTime to it } }
         backgroundScope.launch { sessions.sendFiles(::slowFile) }
@@ -755,12 +753,12 @@ class MacSessionsTest {
 
     @Test fun twoFeaturesCannotTakeTheSame() {
         val folders = feature(AnswerLine(setOf(ContentCase.LIST_FILES), WhenFull.DropOldest()) { null })
-        assertThrows(IllegalArgumentException::class.java) { sessions(folders, folders) }
-        assertThrows(IllegalArgumentException::class.java) { sessions(feature(publishers = publishers), feature(publishers = publishers)) }
+        assertThrows(IllegalArgumentException::class.java) { sessionsOf(folders, folders) }
+        assertThrows(IllegalArgumentException::class.java) { sessionsOf(feature(publishers = publishers), feature(publishers = publishers)) }
     }
 
     @Test fun aFeatureThatCannotSendDoesNotHoldUpAnother() = runTest {
-        sessions = sessions(
+        sessions = sessionsOf(
             feature(publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery)),
             feature(publishers = mapOf(Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)),
             feature(AnswerLine(setOf(ContentCase.LIST_FILES), WhenFull.DropOldest()) { files(it.listFiles.id) }),
@@ -781,7 +779,7 @@ class MacSessionsTest {
             withContext(NonCancellable) { disk.await() }
             files(it.listFiles.id)
         }
-        sessions = sessions(feature(slow))
+        sessions = sessionsOf(feature(slow))
         for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(NOT_LINKED) })) {
             val (channel, job) = connect()
             channel.says(listFiles(1))
@@ -801,7 +799,7 @@ class MacSessionsTest {
 
     // Strangers
 
-    @Test fun fewStrangersAreHeardAtOnce() = test {
+    @Test fun fewStrangersAreHeardAtOnce() = runTest {
         val (_, session) = connect()
         handshakes = 0
         handshake = { awaitCancellation() }
@@ -821,7 +819,7 @@ class MacSessionsTest {
         waiting.forEach { it.cancel() }
     }
 
-    @Test fun aSilentStrangerIsDropped() = test {
+    @Test fun aSilentStrangerIsDropped() = runTest {
         val (_, job) = visit()
         job.join()
         assertEquals(10_000, currentTime)
@@ -829,7 +827,7 @@ class MacSessionsTest {
 
     // Removing a Mac
 
-    @Test fun removingAConnectedMacTellsItFirst() = test {
+    @Test fun removingAConnectedMacTellsItFirst() = runTest {
         val (channel, job) = connect()
         dao.beforeDelete = { assertEquals(NOT_LINKED, channel.sent.value.last()) }
         sessions.unlink("mac-1")
@@ -839,13 +837,13 @@ class MacSessionsTest {
         assertTrue(connected().isEmpty())
     }
 
-    @Test fun removingAMacThatIsNotConnected() = test {
+    @Test fun removingAMacThatIsNotConnected() = runTest {
         devices.trust(mac, key)
         sessions.unlink("mac-1")
         assertTrue(dao.rows.value.isEmpty())
     }
 
-    @Test fun aMacThatIsGoneDoesNotDelayItsRemoval() = test {
+    @Test fun aMacThatIsGoneDoesNotDelayItsRemoval() = runTest {
         for (goes in listOf<(FakeMessageChannel) -> Unit>({ it.isStuck = true }, { it.failsToSend = NOT_LINKED })) {
             val (channel, job) = connect()
             goes(channel)
@@ -858,7 +856,7 @@ class MacSessionsTest {
         }
     }
 
-    @Test fun aMacRemovedWhileItConnectsGetsNoSession() = test {
+    @Test fun aMacRemovedWhileItConnectsGetsNoSession() = runTest {
         devices.trust(mac, key)
         dao.beforeDescribe = { devices.revoke("mac-1") }
         val (channel, job) = visit()
@@ -869,7 +867,7 @@ class MacSessionsTest {
         assertTrue("it is not added again", dao.rows.value.isEmpty())
     }
 
-    @Test fun aMacThatConnectsAgainDuringItsRemovalIsDismissedToo() = test {
+    @Test fun aMacThatConnectsAgainDuringItsRemovalIsDismissedToo() = runTest {
         val (_, oldJob) = connect()
         lateinit var channel: FakeMessageChannel
         lateinit var job: Job
