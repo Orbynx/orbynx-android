@@ -51,6 +51,7 @@ import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PeerMessage.ContentCase
 import com.orbynx.protocol.PhotoListRequest
 import com.orbynx.protocol.ScreenTime
 import com.orbynx.protocol.Subscribe
@@ -58,8 +59,10 @@ import com.orbynx.protocol.copy
 import com.orbynx.protocol.peerMessage
 import java.net.Socket
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -72,8 +75,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,9 +97,16 @@ class MacSessionsTest {
     private val battery = MutableStateFlow<PeerMessage>(battery(50))
     private val screenTime = MutableStateFlow<PeerMessage>(peerMessage { screenTime = ScreenTime.getDefaultInstance() })
     private val publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery, Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)
-    private val sessions = MacSessions(devices, { phone }) {
+    private var sessions = sessions()
+
+    private fun sessions(vararg features: MacFeature) = MacSessions(devices, { phone }, features.toList()) {
         handshakes += 1
         handshake()
+    }
+
+    private fun feature(vararg lines: RequestLine, publishers: Map<Subscribe.Topic, Flow<PeerMessage>> = emptyMap()) = object : MacFeature {
+        override val lines = lines.toList()
+        override val publishers = publishers
     }
 
     /** With both background services: one answers the Macs, the other publishes to them. */
@@ -737,6 +749,54 @@ class MacSessionsTest {
         advanceTimeBy(10_000)
         assertEquals(listOf(0L to false, 0L to true, 7_500L to false), changes)
         job.cancel()
+    }
+
+    // Features
+
+    @Test fun twoFeaturesCannotTakeTheSame() {
+        val folders = feature(AnswerLine(setOf(ContentCase.LIST_FILES), WhenFull.DropOldest()) { null })
+        assertThrows(IllegalArgumentException::class.java) { sessions(folders, folders) }
+        assertThrows(IllegalArgumentException::class.java) { sessions(feature(publishers = publishers), feature(publishers = publishers)) }
+    }
+
+    @Test fun aFeatureThatCannotSendDoesNotHoldUpAnother() = runTest {
+        sessions = sessions(
+            feature(publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery)),
+            feature(publishers = mapOf(Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)),
+            feature(AnswerLine(setOf(ContentCase.LIST_FILES), WhenFull.DropOldest()) { files(it.listFiles.id) }),
+        )
+        val (channel, job) = connect()
+        channel.stuckMessage = battery.value
+        channel.says(subscribed(Subscribe.Topic.TOPIC_BATTERY, Subscribe.Topic.TOPIC_SCREEN_TIME))
+        channel.says(listFiles(1))
+        runCurrent()
+        assertEquals(setOf(screenTime.value, files(1)), channel.sent.value.drop(1).toSet())
+        job.cancel()
+    }
+
+    /** Reading a folder can't be cancelled. The Mac may come back before it ends. */
+    @Test fun aMacThatLeavesIsGoneAtOnceAlsoDuringSlowWork() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        val slow = AnswerLine(setOf(ContentCase.LIST_FILES), WhenFull.DropOldest()) {
+            withContext(NonCancellable) { disk.await() }
+            files(it.listFiles.id)
+        }
+        sessions = sessions(feature(slow))
+        for (leaves in listOf<(FakeMessageChannel) -> Unit>({ it.hangsUp() }, { it.says(NOT_LINKED) })) {
+            val (channel, job) = connect()
+            channel.says(listFiles(1))
+            runCurrent()
+            leaves(channel)
+            runCurrent()
+            assertTrue(connected().isEmpty())
+            assertTrue(channel.closed)
+            assertTrue("the folder is still being read", job.isActive)
+        }
+        val (_, again) = connect()
+        disk.complete(Unit)
+        runCurrent()
+        assertEquals(setOf("mac-1"), connected())
+        again.cancel()
     }
 
     // Strangers

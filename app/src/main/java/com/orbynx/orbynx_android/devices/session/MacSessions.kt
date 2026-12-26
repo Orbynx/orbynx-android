@@ -33,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -67,10 +68,20 @@ class MacSessions(
     private val devices: DeviceStorageManager,
     /** Blocking. */
     private val describeThisPhone: () -> DeviceDescription,
+    /** What Macs can use. No two of them take the same message or topic. */
+    private val features: List<MacFeature> = emptyList(),
     /** Runs the handshake with a visitor. */
     private val openChannel: suspend (TCPConnection) -> MessageChannel,
 ) {
-    private class Session(val channel: MessageChannel) {
+    private val lines = features.flatMap { it.lines }
+
+    init {
+        val types = lines.flatMap { it.types }
+        val topics = features.flatMap { it.publishers.keys }
+        require(types.size == types.toSet().size && topics.size == topics.toSet().size) { "Two features take the same" }
+    }
+
+    private class Session(val channel: MessageChannel, val queues: SessionQueues) {
         /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
         val subscriptions = MutableSharedFlow<Set<Subscribe.Topic>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -174,23 +185,44 @@ class MacSessions(
     }
 
     private suspend fun hold(mac: DeviceDescription, channel: MessageChannel) {
-        val session = Session(channel)
+        val session = Session(channel, SessionQueues(lines))
         // It replaces a session that this phone has not noticed is dead.
         sessions.getAndUpdate { it + (mac.id to session) }[mac.id]?.channel?.close()
         try {
             // Only now that `unlink` can find the session, so a Mac that is being removed never keeps one.
             if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(NOT_LINKED)
             channel.send(peerMessage { hello = describeThisPhone() })
-            listen(session)
+            serve(mac.id, session)
         } finally {
-            sessions.update { if (it[mac.id] === session) it - mac.id else it }
+            forget(mac.id, session)
         }
     }
+
+    /** Listens to the Mac, and does what it asks for meanwhile. If any of it fails, the session ends. */
+    private suspend fun serve(macId: String, session: Session) = coroutineScope {
+        // Each on its own, so that a feature never waits for another.
+        for (feature in features) launch { publish(session, feature.publishers) }
+        launch { session.queues.answer(session.channel::send) }
+        try {
+            listen(session)
+        } finally {
+            // At once: work that can't be cancelled, such as reading a slow folder, still has to end.
+            forget(macId, session)
+            session.channel.close()
+        }
+        coroutineContext.cancelChildren()
+    }
+
+    private fun forget(macId: String, session: Session) = sessions.update { if (it[macId] === session) it - macId else it }
 
     /** Answers the Mac until it says that it removed this phone. */
     private suspend fun listen(session: Session) {
         while (true) {
             val message = session.channel.receive(SILENCE_MILLIS)
+            if (session.queues.takes(message.contentCase)) {
+                requireContract(session.queues.add(message))
+                continue
+            }
             when (message.contentCase) {
                 ContentCase.PING -> session.channel.send(PONG)
                 ContentCase.SUBSCRIBE -> session.subscriptions.tryEmit(message.subscribe.topicsList.toSet())
