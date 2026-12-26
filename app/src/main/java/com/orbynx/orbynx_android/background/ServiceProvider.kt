@@ -21,6 +21,7 @@ import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.shared.LocalNetwork
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Creates the services with what they need. To add one, write it in `services/`
@@ -28,6 +29,7 @@ import com.orbynx.orbynx_android.shared.LocalNetwork
  */
 class ServiceProvider(private val app: OrbynxApplication) {
     // In both lists, so created once.
+    private val transfers = TransferService(app.files::read, app::stayAwake)
     private val notifications = NotificationService(app.notifications)
 
     /** What connected Macs can use. For [MacSessions]. */
@@ -36,6 +38,7 @@ class ServiceProvider(private val app: OrbynxApplication) {
         FileService(app.files),
         PhotoService(app.photos),
         TextService(app.texts),
+        transfers,
         notifications,
     )
 
@@ -51,11 +54,10 @@ class ServiceProvider(private val app: OrbynxApplication) {
     }
 
     /** What runs by itself. For [ForegroundService]. */
-    val backgroundServices: List<BackgroundService> = listOf(
-        PresenceService(announcer),
-        TransferService(sessions, app.files, app::stayAwake),
-        notifications,
-    )
+    val backgroundServices: List<BackgroundService> = listOf(PresenceService(announcer), transfers, notifications)
+
+    /** Whether files are being sent to a Mac. */
+    val isSending: Flow<Boolean> = transfers.isSending
 
     /** Android 17 asks the user, when the scanner opens. Older versions always allow it. */
     private fun canUseLocalNetwork() = Build.VERSION.SDK_INT < 37 ||

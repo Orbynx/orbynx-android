@@ -24,10 +24,7 @@ internal class SessionQueues(lines: List<RequestLine>) {
     private val byType: Map<ContentCase, RequestQueue> =
         lines.zip(queues).flatMap { (line, queue) -> line.types.map { it to queue } }.toMap()
 
-    /** Whether a feature takes such messages. */
-    fun takes(type: ContentCase) = type in byType
-
-    /** Never waits. Returns `false` if the Mac doesn't follow the contract. */
+    /** Never waits. Returns `false` if the Mac doesn't follow the contract, or no feature takes such a message. */
     fun add(message: PeerMessage): Boolean = byType[message.contentCase]?.add(message) ?: false
 
     /** Answers everything until cancelled. Each line waits only for itself. */

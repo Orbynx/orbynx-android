@@ -65,7 +65,7 @@ class ForegroundService : Service() {
     }
 
     private suspend fun followStatus() =
-        combine(app.devices.devices, app.sessions.connected, app.sessions.isSending) { macs, connected, isSending ->
+        combine(app.devices.devices, app.sessions.connected, app.services.isSending) { macs, connected, isSending ->
             connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending)
         }.distinctUntilChanged().collect {
             status = it

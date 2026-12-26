@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.background.services.TransferService
 import com.orbynx.orbynx_android.background.services.answering
 import com.orbynx.orbynx_android.background.services.testFileService
 import com.orbynx.orbynx_android.background.services.testNotificationService
@@ -103,6 +104,7 @@ class MacSessionsTest {
     private val battery = MutableStateFlow<PeerMessage>(battery(50))
     private val screenTime = MutableStateFlow<PeerMessage>(peerMessage { screenTime = ScreenTime.getDefaultInstance() })
     private val publishers = mapOf(Subscribe.Topic.TOPIC_BATTERY to battery, Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime)
+    private val transfers = TransferService(::slowFile) {}
     private var sessions = sessions()
 
     /** With the limits and checks of the real services. */
@@ -111,7 +113,7 @@ class MacSessionsTest {
         photos: MacFeature = testPhotoService(),
         texts: MacFeature = testTextService(),
         notifications: MacFeature = testNotificationService(),
-    ) = sessionsOf(feature(publishers = publishers), files, photos, texts, notifications)
+    ) = sessionsOf(feature(publishers = publishers), files, photos, texts, notifications, transfers)
 
     private fun sessionsOf(vararg features: MacFeature) = MacSessions(devices, { phone }, features.toList()) {
         handshakes += 1
@@ -646,14 +648,10 @@ class MacSessionsTest {
 
     @Test fun filesAreSentOneAfterTheOther() = runTest {
         val (channel, job) = connect()
-        channel.says(download(1)) // Kept until the service runs.
+        channel.says(download(1))
         channel.says(download(2))
-        runCurrent()
-        assertEquals(1, channel.sent.value.size)
-        val service = launch { sessions.sendFiles(::slowFile) }
         advanceTimeBy(6_001)
         assertEquals(answer(1) + answer(2), channel.sent.value.drop(1))
-        service.cancel()
         runCurrent()
         assertEquals("the session goes on", setOf("mac-1"), connected())
         job.cancel()
@@ -662,7 +660,6 @@ class MacSessionsTest {
     /** Someone is waiting to see a photo, while a long film is on its way. */
     @Test fun anUrgentFileDoesNotWaitForTheOthers() = runTest {
         val (channel, job) = connect()
-        val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..2) channel.says(download(id))
         advanceTimeBy(1_500)
         channel.says(peerMessage { downloadFile = fileDownloadRequest(3, "DCIM/3.jpg", urgent = true) })
@@ -677,25 +674,21 @@ class MacSessionsTest {
             }
         }
         assertEquals(mapOf(1 to answer(1), 2 to answer(2), 3 to answer(3)), files)
-        service.cancel()
         job.cancel()
     }
 
     @Test fun theHeartbeatGoesOnDuringADownload() = runTest {
         val (channel, job) = connect()
-        val service = launch { sessions.sendFiles(::slowFile) }
         channel.says(download(1))
         advanceTimeBy(1_500)
         channel.says(PING)
         runCurrent()
         assertEquals(listOf(start(1), data(1, 1), PONG), channel.sent.value.drop(1))
-        service.cancel()
         job.cancel()
     }
 
     @Test fun aCancelledDownloadStopsWithoutEndingTheSession() = runTest {
         val (channel, job) = connect()
-        val service = launch { sessions.sendFiles(::slowFile) }
         for (id in 1..3) channel.says(download(id))
         advanceTimeBy(1_500)
         channel.says(downloadCancelled(1)) // Being sent.
@@ -705,7 +698,6 @@ class MacSessionsTest {
         assertEquals(listOf(start(1), data(1, 1)) + answer(3), channel.sent.value.drop(1))
         assertEquals(setOf("mac-1"), connected())
         assertFalse(channel.closed)
-        service.cancel()
         job.cancel()
     }
 
@@ -726,14 +718,13 @@ class MacSessionsTest {
     }
 
     @Test fun aMacThatLeavesEndsItsDownloads() = runTest {
-        val service = launch { sessions.sendFiles(::slowFile) }
         val (channel, job) = connect()
         channel.says(download(1))
         advanceTimeBy(1_500)
-        assertTrue(sessions.isSending.first { it })
+        assertTrue(transfers.isSending.first { it })
         channel.hangsUp()
         job.join()
-        sessions.isSending.first { !it }
+        transfers.isSending.first { !it }
         val sent = channel.sent.value.size
         advanceTimeBy(10_000)
         assertEquals(sent, channel.sent.value.size)
@@ -742,15 +733,13 @@ class MacSessionsTest {
         again.says(download(1))
         advanceTimeBy(4_000)
         assertEquals("the service still works", answer(1), again.sent.value.drop(1))
-        service.cancel()
         againJob.cancel()
     }
 
     /** It keeps the phone awake, so it must end, but not between two files. */
     @Test fun itTellsWhetherFilesAreBeingSent() = runTest {
         val changes = ArrayList<Pair<Long, Boolean>>()
-        backgroundScope.launch { sessions.isSending.collect { changes += currentTime to it } }
-        backgroundScope.launch { sessions.sendFiles(::slowFile) }
+        backgroundScope.launch { transfers.isSending.collect { changes += currentTime to it } }
         val (channel, job) = connect()
         channel.says(download(1))
         advanceTimeBy(3_500) // Over since half a second.
