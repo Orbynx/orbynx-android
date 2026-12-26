@@ -2,34 +2,25 @@ package com.orbynx.orbynx_android.devices.session
 
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
-import com.orbynx.orbynx_android.communication.NotificationLimits
 import com.orbynx.orbynx_android.communication.SecureChannelError
-import com.orbynx.orbynx_android.communication.TextLimits
 import com.orbynx.orbynx_android.communication.isValid
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
-import com.orbynx.protocol.MarkReadRequest
-import com.orbynx.protocol.NotificationImage
-import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PeerMessage.ContentCase
-import com.orbynx.protocol.SendTextRequest
-import com.orbynx.protocol.SendTextResult
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.empty
 import com.orbynx.protocol.helloOrNull
 import com.orbynx.protocol.peerMessage
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -81,24 +72,6 @@ class MacSessions(
 
         /** Files the Mac asked for, in this order. The first is being sent, and the first urgent one. One that the Mac cancels disappears. */
         val downloads = MutableStateFlow<List<FileDownloadRequest>>(emptyList())
-
-        /** What the Mac wants with the notifications: a command or a request for a picture, in its order. */
-        val notificationRequests = Channel<PeerMessage>(Channel.UNLIMITED)
-
-        /** Those without an answer yet. */
-        val openNotificationRequests = AtomicInteger()
-
-        /** Pages of the conversations, the texts in one, or the contacts, the newest of them. */
-        val textRequests = Channel<PeerMessage>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
-
-        /** What the Mac's user has seen. */
-        val readMarks = Channel<MarkReadRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
-
-        /** Texts to send, in the Mac's order. None may get lost. */
-        val outgoingTexts = Channel<SendTextRequest>(Channel.UNLIMITED)
-
-        /** Those without an answer yet. */
-        val openOutgoingTexts = AtomicInteger()
     }
 
     /** By the Mac's id. */
@@ -128,9 +101,8 @@ class MacSessions(
     /**
      * Runs the whole session with a visitor and returns when it is over. The
      * caller closes [visitor] then. Call it on an IO thread. It answers the
-     * heartbeat. The features answer what the Mac asks for, [answerTexts] the texts,
-     * [sendFiles] the files it downloads, and [answerNotifications] does what
-     * it wants with the notifications.
+     * heartbeat. The features answer what the Mac asks for, and [sendFiles]
+     * sends the files it downloads.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -211,49 +183,11 @@ class MacSessions(
                     session.downloads.update { it + message.downloadFile }
                 }
                 ContentCase.CANCEL_DOWNLOAD -> session.downloads.update { all -> all.filter { it.id != message.cancelDownload.id } }
-                ContentCase.DISMISS_NOTIFICATIONS -> {
-                    requireContract(message.dismissNotifications.isValid)
-                    session.request(message)
-                }
-                ContentCase.PRESS_NOTIFICATION -> {
-                    requireContract(message.pressNotification.isValid)
-                    session.request(message)
-                }
-                ContentCase.SNOOZE_NOTIFICATION -> {
-                    requireContract(message.snoozeNotification.isValid)
-                    session.request(message)
-                }
-                ContentCase.LOAD_IMAGE -> session.request(message)
-                ContentCase.LIST_CONVERSATIONS -> {
-                    requireContract(message.listConversations.hasPage())
-                    session.textRequests.trySend(message)
-                }
-                ContentCase.LIST_TEXTS -> {
-                    requireContract(message.listTexts.hasPage())
-                    session.textRequests.trySend(message)
-                }
-                ContentCase.LIST_CONTACTS -> {
-                    requireContract(message.listContacts.hasPage())
-                    session.textRequests.trySend(message)
-                }
-                ContentCase.MARK_READ -> {
-                    requireContract(message.markRead.isValid)
-                    session.readMarks.trySend(message.markRead)
-                }
-                ContentCase.SEND_TEXT -> {
-                    requireContract(message.sendText.isValid && session.openOutgoingTexts.incrementAndGet() <= TextLimits.MAX_OPEN)
-                    session.outgoingTexts.trySend(message.sendText)
-                }
                 // The Mac stays listed until this phone's user removes it.
                 ContentCase.NOT_LINKED -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         }
-    }
-
-    private fun Session.request(message: PeerMessage) {
-        requireContract(openNotificationRequests.incrementAndGet() <= NotificationLimits.MAX_OPEN)
-        notificationRequests.trySend(message)
     }
 
     /** Ends the session with a Mac that doesn't follow the contract. */
@@ -289,54 +223,6 @@ class MacSessions(
                         session.downloads.update { it - request }
                     }
                 }
-            }
-        }
-    }
-
-    /**
-     * Does what every connected Mac wants with the notifications, one after the
-     * other, until cancelled. [perform] and [image] always have an answer.
-     * Otherwise the same rules as [publish].
-     */
-    suspend fun answerNotifications(
-        perform: suspend (PeerMessage) -> NotificationResult,
-        image: suspend (String) -> NotificationImage,
-    ) = forEachSession { session ->
-        for (request in session.notificationRequests) {
-            val answer = if (request.hasLoadImage()) {
-                val picture = image(request.loadImage.id)
-                peerMessage { this.image = picture }
-            } else {
-                val result = perform(request)
-                peerMessage { notificationResult = result }
-            }
-            // Before the answer, because the Mac may use it for the next request at once.
-            session.openNotificationRequests.decrementAndGet()
-            session.channel.send(answer)
-        }
-    }
-
-    /**
-     * Answers every connected Mac that asks for conversations, texts or
-     * contacts, remembers what its user has seen ([markRead]), and sends the
-     * texts that they write, one after the other, until cancelled. [list] and
-     * [send] always have an answer. Sending can
-     * take long, so it holds up nothing else. Otherwise the same rules as
-     * [publish].
-     */
-    suspend fun answerTexts(
-        list: suspend (PeerMessage) -> PeerMessage,
-        markRead: suspend (MarkReadRequest) -> Unit,
-        send: suspend (SendTextRequest) -> SendTextResult,
-    ) = forEachSession { session ->
-        coroutineScope {
-            launch { for (request in session.textRequests) session.channel.send(list(request)) }
-            launch { for (request in session.readMarks) markRead(request) }
-            for (request in session.outgoingTexts) {
-                val result = send(request)
-                // Before the answer, because the Mac may send the next one at once.
-                session.openOutgoingTexts.decrementAndGet()
-                session.channel.send(peerMessage { textResult = result })
             }
         }
     }
@@ -407,7 +293,6 @@ class MacSessions(
         /** A Mac that no longer answers must not delay its removal. */
         const val GOODBYE_MILLIS = 1_000L
         const val MAX_STRANGERS = 4
-        const val MAX_FILE_REQUESTS = 8
         const val SENDING_LINGER_MILLIS = 1_000L
     }
 }

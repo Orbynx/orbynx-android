@@ -27,11 +27,16 @@ import com.orbynx.orbynx_android.shared.LocalNetwork
  * and add it here.
  */
 class ServiceProvider(private val app: OrbynxApplication) {
+    // In both lists, so created once.
+    private val notifications = NotificationService(app.notifications)
+
     /** What connected Macs can use. For [MacSessions]. */
     private val features: List<MacFeature> = listOf(
         ReportService(app.batteryStatus(), app.screenTime.reports()),
         FileService(app.files),
         PhotoService(app.photos),
+        TextService(app.texts),
+        notifications,
     )
 
     val sessions = MacSessions(app.devices, ThisPhone(app)::describe, features) { visitor ->
@@ -49,8 +54,7 @@ class ServiceProvider(private val app: OrbynxApplication) {
     val backgroundServices: List<BackgroundService> = listOf(
         PresenceService(announcer),
         TransferService(sessions, app.files, app::stayAwake),
-        NotificationService(sessions, app.notifications),
-        TextService(sessions, app.texts),
+        notifications,
     )
 
     /** Android 17 asks the user, when the scanner opens. Older versions always allow it. */
