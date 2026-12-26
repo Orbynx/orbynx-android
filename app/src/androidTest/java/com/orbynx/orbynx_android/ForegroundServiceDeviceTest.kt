@@ -55,7 +55,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The real services of the app, with no screen open. The test plays a Mac that
+ * The real foreground service of the app, with no screen open. The test plays a Mac that
  * finds the phone with mDNS. It needs a phone without linked Macs, because it
  * uses the app's own database.
  */
@@ -164,8 +164,8 @@ class ForegroundServiceDeviceTest {
         try {
             withTimeout(60_000) {
                 app.devices.trust(mac, macKey.publicKey)
-                ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 5 }
+                ForegroundService.start(app)
+                waitUntil { foregroundServices() == setOf(".background.ForegroundService") }
 
                 val phone = app.identity.loadOrCreate()
                 val port = findPort(PhoneAnnouncer.serviceName(phone.fingerprint))
@@ -189,10 +189,10 @@ class ForegroundServiceDeviceTest {
                 assertEquals(NOT_LINKED, channel.receive(5_000))
                 waitUntil { foregroundServices().isEmpty() && notificationTitles().isEmpty() }
 
-                // Linking again starts them again.
+                // Linking again starts it again.
                 app.devices.trust(mac, macKey.publicKey)
-                ForegroundService.startAll(app)
-                waitUntil { foregroundServices().size == 5 && notificationTitles() == listOf("Not connected") }
+                ForegroundService.start(app)
+                waitUntil { foregroundServices() == setOf(".background.ForegroundService") && notificationTitles() == listOf("Not connected") }
             }
         } finally {
             FakeChat.allowListener(app, couldReadNotifications)

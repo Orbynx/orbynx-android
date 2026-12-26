@@ -1,6 +1,5 @@
 package com.orbynx.orbynx_android.background
 
-import android.annotation.SuppressLint
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,20 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
-import android.os.PowerManager
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.OrbynxApplication
-import com.orbynx.orbynx_android.background.services.BackgroundService
-import com.orbynx.orbynx_android.background.services.FileService
-import com.orbynx.orbynx_android.background.services.NotificationService
-import com.orbynx.orbynx_android.background.services.PhotoService
-import com.orbynx.orbynx_android.background.services.PresenceService
-import com.orbynx.orbynx_android.background.services.ReportService
-import com.orbynx.orbynx_android.background.services.TextService
-import com.orbynx.orbynx_android.background.services.TransferService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -32,26 +21,22 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Runs one [BackgroundService] as an Android foreground service, so it goes on
- * when the app is closed. Each subclass decides which one, in the factory
- * method [createService]. Everything else is the same for all of them:
+ * Keeps the app's background services running when the app is closed: the
+ * [ServiceProvider] creates them, and this Android service runs them.
  *
  * - It runs while a Mac is linked, and stops by itself after the last one was
  *   removed.
- * - All of them share one notification, which says whether a Mac is connected.
+ * - Its notification says whether a Mac is connected.
  */
-abstract class ForegroundService : Service() {
-    protected val app get() = application as OrbynxApplication
+class ForegroundService : Service() {
+    private val app get() = application as OrbynxApplication
 
     private val scope = MainScope()
     private var work: Job? = null
     private var lastStartId = 0
     private var status = connectionStatus(emptyList())
 
-    /** The factory method. Called each time the work starts. */
-    protected abstract fun createService(): BackgroundService
-
-    final override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -65,11 +50,8 @@ abstract class ForegroundService : Service() {
             work = scope.launch {
                 previous?.join()
                 launch { followStatus() }
-                launch {
-                    app.devices.devices.first { it.isEmpty() }
-                    finish()
-                }
-                createService().run()
+                for (service in app.services.backgroundServices) launch { service.run() }
+                app.devices.devices.first { it.isEmpty() }
                 finish()
             }
         }
@@ -109,7 +91,7 @@ abstract class ForegroundService : Service() {
             .build()
     }
 
-    final override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         scope.cancel()
@@ -120,64 +102,16 @@ abstract class ForegroundService : Service() {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
 
-        private val SERVICES = listOf(
-            PresenceForegroundService::class, ReportForegroundService::class, FileForegroundService::class,
-            TransferForegroundService::class, NotificationForegroundService::class, PhotoForegroundService::class,
-            TextForegroundService::class,
-        )
-
         /**
-         * Starts all of them. Those that run already go on. Call it while the
-         * app is on screen: the system refuses it otherwise.
+         * Starts it, or only shows its notification again if it runs already.
+         * Call it while the app is on screen: the system refuses it otherwise.
          */
-        fun startAll(context: Context) {
+        fun start(context: Context) {
             try {
-                for (service in SERVICES) {
-                    context.startForegroundService(Intent(context, service.java))
-                }
+                context.startForegroundService(Intent(context, ForegroundService::class.java))
             } catch (_: ForegroundServiceStartNotAllowedException) {
-                // The app left the screen just now. Opening it again starts them.
+                // The app left the screen just now. Opening it again starts it.
             }
-        }
-    }
-}
-
-class PresenceForegroundService : ForegroundService() {
-    override fun createService() = PresenceService(app.announcer)
-}
-
-class ReportForegroundService : ForegroundService() {
-    override fun createService() = ReportService(app.sessions, app.reports)
-}
-
-class FileForegroundService : ForegroundService() {
-    override fun createService() = FileService(app.sessions, app.files)
-}
-
-class PhotoForegroundService : ForegroundService() {
-    override fun createService() = PhotoService(app.sessions, app.photos)
-}
-
-class NotificationForegroundService : ForegroundService() {
-    override fun createService() = NotificationService(app.sessions, app.notifications)
-}
-
-class TextForegroundService : ForegroundService() {
-    override fun createService() = TextService(app.sessions, app.texts)
-}
-
-class TransferForegroundService : ForegroundService() {
-    override fun createService() = TransferService(app.sessions, app.files, ::stayAwake)
-
-    /** The screen can turn off, but the processor goes on. */
-    @SuppressLint("WakelockTimeout") // A large file takes as long as it takes. A Mac that is gone ends the transfer.
-    private suspend fun stayAwake() {
-        val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orbynx:transfer")
-        lock.acquire()
-        try {
-            awaitCancellation()
-        } finally {
-            lock.release()
         }
     }
 }
