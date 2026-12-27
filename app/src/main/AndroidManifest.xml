@@ -77,31 +77,7 @@
         </activity>
 
         <service
-            android:name=".background.PresenceForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.ReportForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.FileForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.PhotoForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.TransferForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.TextForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-        <service
-            android:name=".background.NotificationForegroundService"
+            android:name=".background.ForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
         <!--

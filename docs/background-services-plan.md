@@ -1,6 +1,6 @@
 # Plan: one foreground service, and sessions without features
 
-For `orbynx-android`. Written 2026-12-26. Nothing in it is built yet.
+For `orbynx-android`. Written 2026-12-26. It was built and then reverted. On 2026-12-27, only the single `ForegroundService` (result 2) was built again, without `ServiceProvider`, `MacFeature` or changes to `MacSessions`.
 
 This is a refactor. The messages, limits and timings that the Mac sees stay the same, so `orbynx-mac` and `orbynx-shared` don't change.
 

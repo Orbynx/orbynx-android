@@ -21,10 +21,13 @@ import kotlinx.coroutines.withContext
 
 /**
  * Work for linked Macs that goes on when the app is closed. It knows nothing
- * about Android services: a [ForegroundService] creates it and keeps it alive.
+ * about Android services: [ForegroundService] creates it and keeps it alive.
  */
 interface BackgroundService {
-    /** Works until cancelled. Returns early only if it can't work at all. */
+    /**
+     * Works until cancelled. Returns early only if this phone can't serve Macs
+     * at all, because that ends all other services too.
+     */
     suspend fun run()
 }
 
