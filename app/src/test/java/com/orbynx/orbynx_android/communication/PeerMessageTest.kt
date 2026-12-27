@@ -7,6 +7,7 @@ import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PairReject
 import com.orbynx.protocol.PeerMessage
@@ -18,6 +19,7 @@ import com.orbynx.protocol.SendTextResult
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TextMessage
 import com.orbynx.protocol.copy
+import com.orbynx.protocol.empty
 import com.orbynx.protocol.peerMessage
 import com.orbynx.protocol.phoneNotification
 import com.orbynx.protocol.screenTime
@@ -42,7 +44,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(47, all.size)
+        assertEquals(54, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -63,7 +65,7 @@ class PeerMessageTest {
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
             "", // empty
-            "7a00", "ca0300", // fields 15 and 57, which don't exist
+            "7a00", "820400", // fields 15 and 64, which don't exist
             "0a", "0a05", "0a0208", // cut off
             "820103" + "0a01ff", // a name that is not UTF-8
             // Messages of an older app: a type byte and JSON, or a type byte and bytes.
@@ -90,6 +92,16 @@ class PeerMessageTest {
         // The Mac counts its requests from 1.
         assertFits(peerMessage { fileData = fileData(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
         assertFits(peerMessage { thumbnail = thumbnail(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
+    }
+
+    @Test fun aLargeFrameOfTheScreenComesInParts() {
+        val content = ByteArray(MirrorLimits.MAX_PART_BYTES * 2 + 1) { it.toByte() }
+        val parts = mirrorFrameMessages(Int.MAX_VALUE, Int.MAX_VALUE, true, content)
+        assertEquals(listOf(true, true, false), parts.map { it.mirrorFrame.more })
+        assertTrue(parts.all { it.mirrorFrame.key && it.mirrorFrame.number == Int.MAX_VALUE })
+        assertTrue(content.contentEquals(parts.map { it.mirrorFrame.content.toByteArray() }.reduce(ByteArray::plus)))
+        parts.forEach(::assertFits)
+        assertEquals(1, mirrorFrameMessages(1, 1, false, ByteArray(MirrorLimits.MAX_PART_BYTES)).size)
     }
 
     /** The largest week the phone can send. */
@@ -141,6 +153,8 @@ class PeerMessageTest {
         private val FOLDER = fileEntry("Trips", FileEntry.Kind.KIND_FOLDER, 1_798_000_000, items = 12)
         private val PHOTO = fileEntry("IMG_2.jpg", FileEntry.Kind.KIND_FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
         private val SMALL_PHOTO = photo("7", "Pictures/a.webp", 1_798_000_000, 9)
+
+        private val VIDEO_PARAMETERS = "00000001674200000001".hexToByteArray() + "68ce".hexToByteArray()
 
         private const val CHAT_ID = "00112233445566778899aabbccddeeff"
         private const val MAIL_ID = "ffeeddccbbaa99887766554433221100"
@@ -196,6 +210,7 @@ class PeerMessageTest {
             "not_linked" to NOT_LINKED,
             "subscribe" to subscribed(
                 Subscribe.Topic.TOPIC_BATTERY, Subscribe.Topic.TOPIC_SCREEN_TIME, Subscribe.Topic.TOPIC_NOTIFICATIONS, Subscribe.Topic.TOPIC_TEXTS,
+                Subscribe.Topic.TOPIC_MIRRORING,
             ),
             "battery_charging" to battery(82, State.STATE_CHARGING, Source.SOURCE_USB),
             "battery_not_charging" to battery(80, State.STATE_NOT_CHARGING, Source.SOURCE_WIRELESS),
@@ -300,6 +315,21 @@ class PeerMessageTest {
             "text_result_unconfirmed" to textAnswer(failure = SendTextResult.Failure.FAILURE_UNCONFIRMED),
             "texts_changed" to peerMessage { textsChanged = textsChange { access = true } },
             "mark_read" to peerMessage { markRead = markReadRequest("3", "42") },
+            "mirror_ready" to peerMessage { mirrorReady = empty { } },
+            "start_mirror" to mirrorStarted(6),
+            "stop_mirror" to mirrorStopped(6),
+            "mirror_video" to mirrorVideo(6, 864, 1920, VIDEO_PARAMETERS, 80, listOf(400, 24, 64, 64)),
+            "mirror_video_plain" to mirrorVideo(6, 1920, 1080, VIDEO_PARAMETERS),
+            "mirror_frame_part" to mirrorFrameMessages(6, 1, true, "hello".toByteArray()).single().copy { mirrorFrame = mirrorFrame.copy { more = true } },
+            "mirror_frame" to mirrorFrameMessages(6, 2, false, "hello".toByteArray()).single(),
+            "mirror_frame_received" to mirrorFrameReceived(6, 2),
+            "mirror_frame_received_needs_key" to mirrorFrameReceived(6, 2, needsKey = true),
+            "mirror_ended_declined" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_DECLINED),
+            "mirror_ended_no_answer" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_NO_ANSWER),
+            "mirror_ended_cannot_ask" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_CANNOT_ASK),
+            "mirror_ended_busy" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_BUSY),
+            "mirror_ended_stopped" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_STOPPED),
+            "mirror_ended_failed" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_FAILED),
         )
     }
 }

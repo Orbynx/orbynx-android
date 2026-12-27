@@ -22,6 +22,7 @@ import com.orbynx.protocol.FileListRequest
 import com.orbynx.protocol.FileStart
 import com.orbynx.protocol.ImageRequest
 import com.orbynx.protocol.MarkReadRequest
+import com.orbynx.protocol.MirrorVideoKt
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.NotificationSync
@@ -70,6 +71,8 @@ import com.orbynx.protocol.fileListRequest
 import com.orbynx.protocol.fileStart
 import com.orbynx.protocol.imageRequest
 import com.orbynx.protocol.markReadRequest
+import com.orbynx.protocol.mirrorFrameReceived
+import com.orbynx.protocol.mirrorVideo
 import com.orbynx.protocol.notificationImage
 import com.orbynx.protocol.notificationResult
 import com.orbynx.protocol.notificationSync
@@ -86,6 +89,8 @@ import com.orbynx.protocol.photoListRequest
 import com.orbynx.protocol.pressNotification
 import com.orbynx.protocol.sendTextRequest
 import com.orbynx.protocol.sendTextResult
+import com.orbynx.protocol.startMirror
+import com.orbynx.protocol.stopMirror
 import com.orbynx.protocol.snoozeNotification
 import com.orbynx.protocol.subscribe
 import com.orbynx.protocol.textList
@@ -405,3 +410,33 @@ fun fileEnded(file: Int): PeerMessage = peerMessage { fileEnd = fileEnd { id = f
 fun downloadCancelled(file: Int): PeerMessage = peerMessage { cancelDownload = cancelDownload { id = file } }
 
 fun notificationsRemoved(gone: List<String>): PeerMessage = peerMessage { notificationsRemoved = notificationsRemoved { ids += gone } }
+
+fun mirrorStarted(request: Int): PeerMessage = peerMessage { startMirror = startMirror { id = request } }
+
+fun mirrorStopped(request: Int): PeerMessage = peerMessage { stopMirror = stopMirror { id = request } }
+
+fun mirrorFrameReceived(request: Int, frame: Int, needsKey: Boolean = false): PeerMessage = peerMessage {
+    mirrorFrameReceived = mirrorFrameReceived {
+        id = request
+        number = frame
+        this.needsKey = needsKey
+    }
+}
+
+/** @param hole left, top, width and height. */
+fun mirrorVideo(request: Int, width: Int, height: Int, parameters: ByteArray, cornerRadius: Int = 0, hole: List<Int>? = null): PeerMessage =
+    peerMessage {
+        mirrorVideo = mirrorVideo {
+            id = request
+            this.width = width
+            this.height = height
+            this.parameters = ByteString.copyFrom(parameters)
+            this.cornerRadius = cornerRadius
+            if (hole != null) cutouts += MirrorVideoKt.cutout {
+                left = hole[0]
+                top = hole[1]
+                this.width = hole[2]
+                this.height = hole[3]
+            }
+        }
+    }
