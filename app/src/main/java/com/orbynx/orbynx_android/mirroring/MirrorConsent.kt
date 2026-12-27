@@ -29,7 +29,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Only an app on screen may open it. So otherwise, a notification does when the
  * user taps it.
  */
-class MirrorConsent(private val context: Context) {
+class MirrorConsent(
+    private val context: Context,
+    /** Whether a Mac that sees the screen can also use it. */
+    private val canControl: () -> Boolean,
+) {
     @Volatile private var answer: CompletableDeferred<ActivityResult>? = null
 
     /** Whether a Mac still waits. */
@@ -82,7 +86,9 @@ class MirrorConsent(private val context: Context) {
         Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Show this screen on $mac?")
-            .setContentText("Tap to choose. Nothing is shown until you allow it.")
+            .setContentText(
+                if (canControl()) "Tap to choose. It can then control this phone too." else "Tap to choose. Nothing is shown until you allow it.",
+            )
             .setContentIntent(PendingIntent.getActivity(context, 0, question(), PendingIntent.FLAG_IMMUTABLE))
             .setCategory(Notification.CATEGORY_REMINDER)
             .setAutoCancel(true)

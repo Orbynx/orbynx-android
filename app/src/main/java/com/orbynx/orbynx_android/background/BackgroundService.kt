@@ -1,5 +1,7 @@
 package com.orbynx.orbynx_android.background
 
+import com.orbynx.orbynx_android.communication.controlStateMessage
+import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
@@ -16,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -134,5 +137,26 @@ class MirrorService(
         // Nobody touches the phone meanwhile. When its screen turns off, it locks, and Android ends the recording.
         launch { mirror.watcher.map { it != null }.collectLatest { if (it) keepScreenOn() } }
         withContext(Dispatchers.Default) { sessions.answerMirroring(mirror::show) }
+    }
+}
+
+/**
+ * Does on this phone what the user of a Mac does with its screen there. Only the
+ * Mac that sees the screen can, and only while it does: the phone's user allowed
+ * exactly that.
+ */
+class ControlService(
+    private val sessions: MacSessions,
+    private val control: PhoneControl,
+    private val mirror: PhoneMirror,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_CONTROL to control.isAllowed.map(::controlStateMessage))) }
+        launch(Dispatchers.Default) { control.run() }
+        // Otherwise a finger could stay down when the connection is lost.
+        launch { mirror.shown.map { it?.request }.distinctUntilChanged().collect { control.release() } }
+        sessions.answerControl { request, input ->
+            mirror.shown.value?.let { if (it.request === request) control.handle(input, it.size) }
+        }
     }
 }

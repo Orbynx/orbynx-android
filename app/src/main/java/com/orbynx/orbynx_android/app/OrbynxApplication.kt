@@ -74,7 +74,7 @@ class OrbynxApplication : Application() {
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
     val control = PhoneControl()
-    val mirrorConsent by lazy { MirrorConsent(this) }
+    val mirrorConsent by lazy { MirrorConsent(this, control::isAllowedNow) }
 
     /** What Macs can subscribe to, by topic, except for what has a background service of its own. */
     val reports by lazy {

@@ -14,6 +14,7 @@ import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.os.PowerManager
+import android.provider.Settings
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.mirroring.PhoneMirror
@@ -62,6 +63,7 @@ class ForegroundService : Service() {
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
         MirrorService(app.sessions, mirror, ::keepScreenOn),
+        ControlService(app.sessions, app.control, mirror),
     )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,8 +104,10 @@ class ForegroundService : Service() {
     }
 
     private suspend fun followStatus() =
-        combine(app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher) { macs, connected, isSending, watcher ->
-            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher)
+        combine(
+            app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher, app.control.isAllowed,
+        ) { macs, connected, isSending, watcher, canControl ->
+            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher, canControl)
         }.distinctUntilChanged().collect {
             try {
                 showNotification { status = it }
@@ -143,6 +147,12 @@ class ForegroundService : Service() {
                 this, 0, Intent(this, ForegroundService::class.java).setAction(ACTION_STOP_MIRRORING), PendingIntent.FLAG_IMMUTABLE,
             )
             notification.addAction(Notification.Action.Builder(null as Icon?, "Stop Mirroring", stop).build())
+            if (!app.control.isAllowedNow) {
+                val allow = PendingIntent.getActivity(
+                    this, 1, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE,
+                )
+                notification.addAction(Notification.Action.Builder(null as Icon?, "Allow Control", allow).build())
+            }
         }
         return notification.build()
     }
@@ -217,9 +227,17 @@ class ForegroundService : Service() {
 /** What the notification says. */
 internal data class ConnectionStatus(val title: String, val text: String)
 
-/** @param watcher the Mac that sees the screen. */
-internal fun connectionStatus(connectedMacs: List<String>, isSending: Boolean = false, watcher: String? = null) = when {
-    watcher != null -> ConnectionStatus("Showing this screen on $watcher", "Everything you see here is visible there.")
+/**
+ * @param watcher the Mac that sees the screen.
+ * @param canControl whether it can also use it.
+ */
+internal fun connectionStatus(
+    connectedMacs: List<String>, isSending: Boolean = false, watcher: String? = null, canControl: Boolean = false,
+) = when {
+    watcher != null -> ConnectionStatus(
+        "Showing this screen on $watcher",
+        if (canControl) "Your Mac sees and controls this phone." else "Everything you see here is visible there. Allow Control lets your Mac use this phone too.",
+    )
     connectedMacs.isEmpty() -> ConnectionStatus("Not connected", "This phone connects when Orbynx is open on your Mac.")
     connectedMacs.size == 1 -> ConnectionStatus(
         "Connected to ${connectedMacs.single()}", if (isSending) "Sending files…" else "Directly over your local network.",

@@ -42,6 +42,13 @@ class PhoneMirror(
     /** The name of the Mac that sees the screen now. */
     val watcher: StateFlow<String?> = _watcher.asStateFlow()
 
+    /** The screen that a Mac sees. */
+    class Shown(val request: MirrorRequest, /** Of the video. */ val size: PixelSize)
+
+    private val _shown = MutableStateFlow<Shown?>(null)
+    /** From the first [ScreenVideo.Format] until the end. Another one after the phone was turned. */
+    val shown: StateFlow<Shown?> = _shown.asStateFlow()
+
     /** The phone's user ends it. Does nothing if no Mac sees the screen. */
     fun stop() {
         screen?.stop()
@@ -78,7 +85,10 @@ class PhoneMirror(
                 val isCurrent = { request.received.value.run { !needsKey || this.number <= before } }
                 source.video(isCurrent).collect { video ->
                     when (video) {
-                        is ScreenVideo.Format -> send(formatMessage(request.id, video))
+                        is ScreenVideo.Format -> {
+                            _shown.value = Shown(request, video.size)
+                            send(formatMessage(request.id, video))
+                        }
                         is ScreenVideo.Frame -> {
                             if (video.content.size !in 1..MirrorLimits.MAX_FRAME_BYTES) throw ScreenUnavailable(Reason.REASON_FAILED)
                             number += 1
@@ -90,6 +100,7 @@ class PhoneMirror(
             }
         } finally {
             _watcher.value = null
+            _shown.value = null
             screen = null
             source.close()
         }

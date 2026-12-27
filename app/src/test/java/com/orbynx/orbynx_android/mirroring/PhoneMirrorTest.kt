@@ -86,6 +86,7 @@ class PhoneMirrorTest {
         runCurrent()
         assertTrue("nothing before the user allowed it", sent.isEmpty())
         assertNull(mirror.watcher.value)
+        assertNull("nothing to control yet", mirror.shown.value)
 
         answer.complete(screen)
         screen.frames.trySend(ByteArray(MirrorLimits.MAX_PART_BYTES + 1))
@@ -96,6 +97,7 @@ class PhoneMirrorTest {
         assertEquals(listOf(1 to true, 1 to true, 2 to false), frames().map { it.number to it.key })
         assertEquals(listOf(true, false, false), frames().map { it.more })
         assertEquals("Studio", mirror.watcher.value)
+        assertTrue(mirror.shown.value?.request === request && mirror.shown.value?.size == PixelSize(864, 1920))
     }
 
     @Test fun onlyAFewFramesAreOnTheirWay() = runTest {
@@ -148,6 +150,7 @@ class PhoneMirrorTest {
         assertEquals(mirrorEndedMessage(6, Reason.REASON_STOPPED), sent.last())
         assertTrue(screen.isClosed)
         assertNull(mirror.watcher.value)
+        assertNull(mirror.shown.value)
     }
 
     /** The real recording runs next to the sending. It must not take the session with it. */
