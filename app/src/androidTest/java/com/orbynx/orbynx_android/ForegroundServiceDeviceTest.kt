@@ -5,7 +5,6 @@ import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.UiAutomation
-import android.content.ComponentName
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
@@ -13,7 +12,6 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Environment
-import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
@@ -45,7 +43,6 @@ import com.orbynx.orbynx_android.communication.pressNotification
 import com.orbynx.orbynx_android.communication.subscribed
 import com.orbynx.orbynx_android.communication.touch
 import com.orbynx.orbynx_android.communication.typed
-import com.orbynx.orbynx_android.control.PhoneControlService
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.security.DeviceIdentity
@@ -252,7 +249,8 @@ class ForegroundServiceDeviceTest {
         FakeChat.automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
         press(PressKey.Key.KEY_HOME) // No screen is shown yet, so this must do nothing.
         shell("logcat -c")
-        shell("am start -W -n ${FakeChat.packageName}/${TouchPadActivity::class.java.name}")
+        // Anew, also after a run that failed.
+        shell("am start -W --activity-clear-task -n ${FakeChat.packageName}/${TouchPadActivity::class.java.name}")
         wait("opened") { log().any { it.startsWith("AT ") } && "TouchPad" in focus() }
         val (fieldX, fieldY) = log().last { it.startsWith("AT ") }.split(" ").drop(1).map { it.toInt() }
 
@@ -332,7 +330,7 @@ class ForegroundServiceDeviceTest {
         wait("back") { "TouchPad" in focus() }
         press(PressKey.Key.KEY_RECENTS)
         wait("recents") { "Launcher" in focus() }
-        press(PressKey.Key.KEY_HOME)
+        // Not after Home: a key has no answer, so it could arrive only after this.
         shell("am start -W -n ${FakeChat.packageName}/${TouchPadActivity::class.java.name}")
         wait("open again") { "TouchPad" in focus() }
         press(PressKey.Key.KEY_HOME)
@@ -367,13 +365,9 @@ class ForegroundServiceDeviceTest {
     /** One for each display: the recording is another one. */
     private fun focus() = shell("dumpsys window").lines().filter { "mCurrentFocus" in it }.joinToString { it.trim() }
 
-    private fun allowControl(isAllowed: Boolean) {
-        val service = ComponentName(app, PhoneControlService::class.java).flattenToString()
-        shell(if (isAllowed) "settings put secure enabled_accessibility_services $service" else "settings delete secure enabled_accessibility_services")
-    }
+    private fun allowControl(isAllowed: Boolean) = FakeChat.allowControl(app, isAllowed)
 
-    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(FakeChat.automation.executeShellCommand(command))
-        .use { it.readBytes().decodeToString() }
+    private fun shell(command: String) = FakeChat.shell(command)
 
     private fun holdsWakeLock(level: String = "PARTIAL_WAKE_LOCK", name: String = "orbynx:transfer") =
         shell("dumpsys power").lineSequence().any { level in it && name in it && "ACQ=" in it }
