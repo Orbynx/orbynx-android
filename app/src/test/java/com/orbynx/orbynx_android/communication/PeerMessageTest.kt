@@ -3,6 +3,11 @@ package com.orbynx.orbynx_android.communication
 import com.orbynx.protocol.BatteryStatus
 import com.orbynx.protocol.BatteryStatus.Source
 import com.orbynx.protocol.BatteryStatus.State
+import com.orbynx.protocol.CallAction
+import com.orbynx.protocol.CallAudio
+import com.orbynx.protocol.CallAudioKt
+import com.orbynx.protocol.CallRecord
+import com.orbynx.protocol.CallResult
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileEntry
@@ -11,6 +16,7 @@ import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PairReject
 import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.PhoneCall
 import com.orbynx.protocol.PhoneNotification
 import com.orbynx.protocol.PhotoAlbum
 import com.orbynx.protocol.PressKey
@@ -20,9 +26,12 @@ import com.orbynx.protocol.SendTextResult
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TextMessage
 import com.orbynx.protocol.TouchScreen
+import com.orbynx.protocol.callAudio
+import com.orbynx.protocol.callState
 import com.orbynx.protocol.copy
 import com.orbynx.protocol.empty
 import com.orbynx.protocol.peerMessage
+import com.orbynx.protocol.phoneCall
 import com.orbynx.protocol.phoneNotification
 import com.orbynx.protocol.screenTime
 import com.orbynx.protocol.textsChange
@@ -46,7 +55,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(58, all.size)
+        assertEquals(65, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -341,6 +350,65 @@ class PeerMessageTest {
             "press_key_power_menu" to keyPressed(6, PressKey.Key.KEY_POWER_MENU),
             "press_key_down" to keyPressed(6, PressKey.Key.KEY_DOWN),
             "type_text" to typed(6, "Hé 👩‍💻\n"),
+            "call_state_no_access" to callStateMessage(callState { }),
+            "call_state" to callStateMessage(
+                callState {
+                    access = true
+                    calls += listOf(
+                        phoneCall {
+                            id = "c1"
+                            number = "+15550100"
+                            name = "Maya"
+                            state = PhoneCall.State.STATE_ACTIVE
+                            seconds = 0
+                            actions += listOf(CallAction.CALL_ACTION_END, CallAction.CALL_ACTION_HOLD)
+                        },
+                        phoneCall {
+                            id = "c2"
+                            state = PhoneCall.State.STATE_RINGING
+                            actions += listOf(CallAction.CALL_ACTION_ANSWER, CallAction.CALL_ACTION_DECLINE)
+                        },
+                    )
+                    history = 3
+                    audioAccess = true
+                    audio = callAudio {
+                        muted = true
+                        devices += listOf(
+                            CallAudioKt.device {
+                                id = "e1"
+                                name = "Phone"
+                                kind = CallAudio.Kind.KIND_EARPIECE
+                            },
+                            CallAudioKt.device {
+                                id = "b1"
+                                name = "Buds"
+                                kind = CallAudio.Kind.KIND_BLUETOOTH
+                            },
+                        )
+                        device = "b1"
+                    }
+                },
+            ),
+            "list_calls" to peerMessage { listCalls = callListRequest(18, pageRequest(100)) },
+            "list_calls_missed" to peerMessage { listCalls = callListRequest(19, pageRequest(100, "1798100000000:3"), "maya", missed = true) },
+            "calls" to callsMessage(
+                18,
+                Page(
+                    listOf(
+                        callRecord("42", CallRecord.Kind.KIND_INCOMING, 1_798_100_000, 75, "+15550100", "Maya"),
+                        callRecord("41", CallRecord.Kind.KIND_MISSED, 1_798_000_000),
+                    ),
+                    "1798000000000:41", 12,
+                ),
+            ),
+            "place_call" to callPlaced(6, "+15550100"),
+            "control_call" to callControlled(7, "c2", CallAction.CALL_ACTION_DECLINE),
+            "change_call_audio_mute" to callAudioChanged(8, muted = false),
+            "change_call_audio_device" to callAudioChanged(9, device = "b1"),
+            "call_result" to peerMessage { callResult = callResult(7, null) },
+            "call_result_no_access" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_NO_ACCESS) },
+            "call_result_gone" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_GONE) },
+            "call_result_failed" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_FAILED) },
         )
     }
 }

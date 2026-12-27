@@ -33,8 +33,11 @@ object TextLimits {
 
 private val NUMBER = Regex("\\+?[0-9]{3,20}")
 
+/** Whether a Mac may ask to write to it or to call it. Codes such as `*100#` are not numbers. */
+internal fun isPhoneNumber(text: String) = NUMBER.matches(text)
+
 val SendTextRequest.isValid: Boolean
-    get() = NUMBER.matches(to) && text.isNotBlank() && text.codePointCount(0, text.length) <= TextLimits.MAX_OUTGOING_LENGTH
+    get() = isPhoneNumber(to) && text.isNotBlank() && text.codePointCount(0, text.length) <= TextLimits.MAX_OUTGOING_LENGTH
 
 val MarkReadRequest.isValid: Boolean
     get() = listOf(conversation, text).all { it.encodeToByteArray().size in 1..64 }

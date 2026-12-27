@@ -4,6 +4,10 @@ import com.google.protobuf.ByteString
 import com.orbynx.protocol.AlbumList
 import com.orbynx.protocol.AlbumListRequest
 import com.orbynx.protocol.BatteryStatus
+import com.orbynx.protocol.CallAction
+import com.orbynx.protocol.CallList
+import com.orbynx.protocol.CallListRequest
+import com.orbynx.protocol.CallRecord
 import com.orbynx.protocol.ContactList
 import com.orbynx.protocol.ContactListRequest
 import com.orbynx.protocol.Conversation
@@ -54,7 +58,12 @@ import com.orbynx.protocol.albumList
 import com.orbynx.protocol.albumListRequest
 import com.orbynx.protocol.batteryStatus
 import com.orbynx.protocol.cancelDownload
+import com.orbynx.protocol.callListRequest
+import com.orbynx.protocol.callRecord
+import com.orbynx.protocol.changeCallAudio
 import com.orbynx.protocol.contactList
+import com.orbynx.protocol.controlCall
+import com.orbynx.protocol.placeCall
 import com.orbynx.protocol.contactListRequest
 import com.orbynx.protocol.conversation
 import com.orbynx.protocol.conversationList
@@ -469,5 +478,46 @@ fun typed(screen: Int, text: String): PeerMessage = peerMessage {
     typeText = typeText {
         id = screen
         this.text = text
+    }
+}
+
+fun callListRequest(id: Int, page: PageRequest, query: String? = null, missed: Boolean = false): CallListRequest = callListRequest {
+    this.id = id
+    this.page = page
+    query?.let { this.query = it }
+    this.missed = missed
+}
+
+val CallList.page: Page<CallRecord> get() = Page(itemsList, if (hasNext()) next else null, total)
+
+fun callRecord(id: String, kind: CallRecord.Kind, time: Long, seconds: Int = 0, number: String? = null, name: String? = null): CallRecord = callRecord {
+    this.id = id
+    this.kind = kind
+    this.time = time
+    this.seconds = seconds
+    number?.let { this.number = it }
+    name?.let { this.name = it }
+}
+
+fun callPlaced(request: Int, to: String): PeerMessage = peerMessage {
+    placeCall = placeCall {
+        this.request = request
+        this.to = to
+    }
+}
+
+fun callControlled(request: Int, call: String, action: CallAction): PeerMessage = peerMessage {
+    controlCall = controlCall {
+        this.request = request
+        this.call = call
+        this.action = action
+    }
+}
+
+fun callAudioChanged(request: Int, muted: Boolean? = null, device: String? = null): PeerMessage = peerMessage {
+    changeCallAudio = changeCallAudio {
+        this.request = request
+        muted?.let { this.muted = it }
+        device?.let { this.device = it }
     }
 }
