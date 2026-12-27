@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.ControlLimits
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.NotificationLimits
@@ -127,6 +128,9 @@ class MacSessions(
 
         /** `null` while the Mac doesn't want to see the screen. */
         val mirror = MutableStateFlow<MirrorRequest?>(null)
+
+        /** What the Mac's user does with the screen of a request: touch, keys and text, in this order. None may get lost. */
+        val inputs = Channel<Pair<MirrorRequest, PeerMessage>>(ControlLimits.MAX_WAITING)
     }
 
     /** By the Mac's id. */
@@ -159,8 +163,8 @@ class MacSessions(
      * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
      * folders it asks for, [answerPhotos] the photos, [answerTexts] the texts,
      * [sendFiles] the files it downloads, [answerMirroring] shows it the
-     * screen, and [answerNotifications] does what it wants with the
-     * notifications.
+     * screen, [answerControl] does what its user does there, and
+     * [answerNotifications] does what it wants with the notifications.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -275,6 +279,15 @@ class MacSessions(
                 ContentCase.MIRROR_FRAME_RECEIVED -> session.mirror.value?.let {
                     if (it.id == message.mirrorFrameReceived.id) it.received(message.mirrorFrameReceived)
                 }
+                ContentCase.TOUCH_SCREEN -> {
+                    requireContract(message.touchScreen.isValid)
+                    session.control(message.touchScreen.id, message)
+                }
+                ContentCase.PRESS_KEY -> session.control(message.pressKey.id, message)
+                ContentCase.TYPE_TEXT -> {
+                    requireContract(message.typeText.isValid)
+                    session.control(message.typeText.id, message)
+                }
                 // The Mac stays listed until this phone's user removes it.
                 ContentCase.NOT_LINKED -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -285,6 +298,12 @@ class MacSessions(
     private fun Session.request(message: PeerMessage) {
         requireContract(openNotificationRequests.incrementAndGet() <= NotificationLimits.MAX_OPEN)
         notificationRequests.trySend(message)
+    }
+
+    /** One for a screen that the Mac has stopped, or never asked for, is ignored. */
+    private fun Session.control(screen: Int, message: PeerMessage) {
+        val request = mirror.value?.takeIf { it.id == screen } ?: return
+        requireContract(inputs.trySend(request to message).isSuccess)
     }
 
     /** Ends the session with a Mac that doesn't follow the contract. */
@@ -422,6 +441,16 @@ class MacSessions(
             // Otherwise frames would wait here, where nobody counts them.
             .buffer(Channel.RENDEZVOUS)
             .collect { session.channel.send(it) }
+    }
+
+    /**
+     * Hands over what the users of the connected Macs do with this phone's
+     * screen, in their order, until cancelled. [perform] never fails, and
+     * decides whether the request's screen is shown at all. Otherwise the same
+     * rules as [publish].
+     */
+    suspend fun answerControl(perform: suspend (MirrorRequest, PeerMessage) -> Unit) = forEachSession { session ->
+        for ((request, message) in session.inputs) perform(request, message)
     }
 
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */

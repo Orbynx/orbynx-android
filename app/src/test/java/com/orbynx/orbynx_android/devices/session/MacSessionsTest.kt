@@ -24,6 +24,7 @@ import com.orbynx.orbynx_android.communication.fileListFailure
 import com.orbynx.orbynx_android.communication.fileListRequest
 import com.orbynx.orbynx_android.communication.fileStart
 import com.orbynx.orbynx_android.communication.imageRequest
+import com.orbynx.orbynx_android.communication.keyPressed
 import com.orbynx.orbynx_android.communication.markReadRequest
 import com.orbynx.orbynx_android.communication.mirrorFrameReceived
 import com.orbynx.orbynx_android.communication.mirrorStarted
@@ -42,6 +43,8 @@ import com.orbynx.orbynx_android.communication.subscribed
 import com.orbynx.orbynx_android.communication.textListRequest
 import com.orbynx.orbynx_android.communication.thumbnail
 import com.orbynx.orbynx_android.communication.thumbnailRequest
+import com.orbynx.orbynx_android.communication.touch
+import com.orbynx.orbynx_android.communication.typed
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.devices.storage.FakeTrustedMacDao
 import com.orbynx.orbynx_android.shared.TCPConnection
@@ -55,10 +58,13 @@ import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhotoListRequest
+import com.orbynx.protocol.PressKey
 import com.orbynx.protocol.ScreenTime
 import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.copy
 import com.orbynx.protocol.peerMessage
+import com.orbynx.protocol.pressKey
 import java.net.Socket
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -910,5 +916,66 @@ class MacSessionsTest {
         runCurrent()
         assertTrue("$made", made in 1..2)
         job.cancel()
+    }
+
+    // Control
+
+    @Test fun whatAMacDoesWithTheScreenIsHandedOverInOrder() = test {
+        val mirror = Mirror()
+        val done = mutableListOf<Pair<MirrorRequest, PeerMessage>>()
+        backgroundScope.launch { sessions.answerMirroring(mirror::show) }
+        backgroundScope.launch { sessions.answerControl { request, input -> done += request to input } }
+        val (channel, job) = connect()
+        channel.says(keyPressed(1, PressKey.Key.KEY_HOME)) // It shows no screen yet.
+        channel.says(mirrorStarted(1))
+        val inputs = listOf(
+            touch(1, TouchScreen.Phase.PHASE_DOWN, 0, 0, 5), touch(1, TouchScreen.Phase.PHASE_UP, 863, 1919, 9),
+            keyPressed(1, PressKey.Key.KEY_VOLUME_UP), typed(1, "a\n\tb"),
+        )
+        inputs.forEach(channel::says)
+        channel.says(typed(2, "x"))
+        runCurrent()
+        assertEquals(inputs, done.map { it.second })
+        assertTrue(done.all { it.first === mirror.requests.single() })
+
+        channel.says(mirrorStopped(1))
+        channel.says(typed(1, "x"))
+        channel.says(PING)
+        runCurrent()
+        assertEquals("the screen is over", inputs.size, done.size)
+        assertEquals("the session goes on", PONG, channel.sent.value.last())
+        job.cancel()
+    }
+
+    @Test fun inputsOutsideTheContractEndTheSession() = test {
+        val down = TouchScreen.Phase.PHASE_DOWN
+        val wrong = listOf(
+            touch(1, TouchScreen.Phase.PHASE_UNSPECIFIED, 0, 0, 0), touch(1, down, -1, 0, 0), touch(1, down, 864, 0, 0), touch(1, down, 0, 1920, 0),
+            touch(1, down, 0, 0, -1), touch(1, down, 0, 0, 0, width = 8), touch(1, down, 0, 0, 0, height = 9000),
+            typed(1, ""), typed(1, "a".repeat(1_001)), typed(1, "\u0000"), typed(1, "\u001b[A"), typed(1, "\u0085"),
+        )
+        for (message in wrong) {
+            val (channel, job) = connect()
+            channel.says(mirrorStarted(1))
+            channel.says(message)
+            job.join()
+            assertTrue("$message", connected().isEmpty())
+        }
+        val (channel, job) = connect()
+        channel.says(mirrorStarted(1))
+        channel.says(typed(1, "a".repeat(1_000)))
+        channel.says(peerMessage { pressKey = pressKey { id = 1; keyValue = 99 } }) // From a newer Mac.
+        channel.says(PING)
+        runCurrent()
+        assertEquals(PONG, channel.sent.value.last())
+        job.cancel()
+    }
+
+    @Test fun aMacCantFillTheMemory() = test {
+        val (channel, job) = connect()
+        channel.says(mirrorStarted(1))
+        repeat(1_025) { channel.says(typed(1, "a")) }
+        job.join()
+        assertTrue(connected().isEmpty())
     }
 }
