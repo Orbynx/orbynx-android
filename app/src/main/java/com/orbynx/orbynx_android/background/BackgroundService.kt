@@ -2,6 +2,7 @@ package com.orbynx.orbynx_android.background
 
 import com.orbynx.orbynx_android.communication.controlStateMessage
 import com.orbynx.orbynx_android.control.PhoneControl
+import com.orbynx.orbynx_android.control.StayUnlocked
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
@@ -138,6 +139,11 @@ class MirrorService(
         launch { mirror.watcher.map { it != null }.collectLatest { if (it) keepScreenOn() } }
         withContext(Dispatchers.Default) { sessions.answerMirroring(mirror::show) }
     }
+}
+
+/** Keeps this phone unlocked while its user wants that. See [StayUnlocked]. */
+class UnlockedService(private val stayUnlocked: StayUnlocked, private val control: PhoneControl) : BackgroundService {
+    override suspend fun run() = stayUnlocked.isActive.collectLatest { if (it) control.keepUnlocked() }
 }
 
 /**

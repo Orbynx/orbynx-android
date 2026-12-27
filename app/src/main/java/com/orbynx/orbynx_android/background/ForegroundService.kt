@@ -64,6 +64,7 @@ class ForegroundService : Service() {
         TextService(app.sessions, app.texts),
         MirrorService(app.sessions, mirror, ::keepScreenOn),
         ControlService(app.sessions, app.control, mirror),
+        UnlockedService(app.stayUnlocked, app.control),
     )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,6 +109,9 @@ class ForegroundService : Service() {
             app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher, app.control.isAllowed,
         ) { macs, connected, isSending, watcher, canControl ->
             connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher, canControl)
+        }.combine(combine(app.stayUnlocked.isActive, app.control.isAllowed, Boolean::and)) { status, staysUnlocked ->
+            // Nobody should forget it.
+            status.copy(note = if (staysUnlocked) "Stays unlocked" else null)
         }.distinctUntilChanged().collect {
             try {
                 showNotification { status = it }
@@ -138,6 +142,7 @@ class ForegroundService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(status.title)
             .setContentText(status.text)
+            .setSubText(status.note)
             .setContentIntent(openApp)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -225,7 +230,7 @@ class ForegroundService : Service() {
 }
 
 /** What the notification says. */
-internal data class ConnectionStatus(val title: String, val text: String)
+internal data class ConnectionStatus(val title: String, val text: String, val note: String? = null)
 
 /**
  * @param watcher the Mac that sees the screen.

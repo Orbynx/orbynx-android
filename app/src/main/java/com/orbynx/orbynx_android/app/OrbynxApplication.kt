@@ -12,6 +12,9 @@ import android.webkit.MimeTypeMap
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.control.PhoneControl
+import com.orbynx.orbynx_android.control.SavedStayUnlocked
+import com.orbynx.orbynx_android.control.StayUnlocked
+import com.orbynx.orbynx_android.control.isUnlocked
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
 import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
@@ -37,6 +40,7 @@ import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.orbynx_android.shared.ThemeStore
+import com.orbynx.protocol.BatteryStatus
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +78,10 @@ class OrbynxApplication : Application() {
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
     val control = PhoneControl()
+    val stayUnlocked by lazy {
+        val isPluggedIn = batteryStatus().map { it.source != BatteryStatus.Source.SOURCE_UNSPECIFIED }
+        StayUnlocked(SavedStayUnlocked(this), isPluggedIn, isUnlocked())
+    }
     val mirrorConsent by lazy { MirrorConsent(this, control::isAllowedNow) }
 
     /** What Macs can subscribe to, by topic, except for what has a background service of its own. */
