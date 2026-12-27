@@ -15,6 +15,7 @@ import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListRequest
 import com.orbynx.protocol.MarkReadRequest
+import com.orbynx.protocol.MirrorFrameReceived
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PeerMessage
@@ -40,8 +41,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -58,6 +63,17 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** A Mac wants to see this phone's screen. */
+class MirrorRequest(val id: Int, /** Its name. */ val mac: String) {
+    private val _received = MutableStateFlow<MirrorFrameReceived>(MirrorFrameReceived.getDefaultInstance())
+    /** The last frame that the Mac has got. Its number is 0 before the first. */
+    val received: StateFlow<MirrorFrameReceived> = _received.asStateFlow()
+
+    fun received(frame: MirrorFrameReceived) {
+        _received.value = frame
+    }
+}
+
 /**
  * The open sessions with linked Macs. A Mac always opens them: this phone only
  * answers. A finished handshake proves which key the Mac holds, and only a key
@@ -70,7 +86,7 @@ class MacSessions(
     /** Runs the handshake with a visitor. */
     private val openChannel: suspend (TCPConnection) -> MessageChannel,
 ) {
-    private class Session(val channel: MessageChannel) {
+    private class Session(val macName: String, val channel: MessageChannel) {
         /** What the Mac subscribed to last. Not a state flow: asking for the same topics again sends them again. */
         val subscriptions = MutableSharedFlow<Set<Subscribe.Topic>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -108,6 +124,9 @@ class MacSessions(
 
         /** Those without an answer yet. */
         val openOutgoingTexts = AtomicInteger()
+
+        /** `null` while the Mac doesn't want to see the screen. */
+        val mirror = MutableStateFlow<MirrorRequest?>(null)
     }
 
     /** By the Mac's id. */
@@ -139,8 +158,9 @@ class MacSessions(
      * caller closes [visitor] then. Call it on an IO thread. It answers the
      * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
      * folders it asks for, [answerPhotos] the photos, [answerTexts] the texts,
-     * [sendFiles] the files it downloads, and [answerNotifications] does what
-     * it wants with the notifications.
+     * [sendFiles] the files it downloads, [answerMirroring] shows it the
+     * screen, and [answerNotifications] does what it wants with the
+     * notifications.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -174,7 +194,7 @@ class MacSessions(
     }
 
     private suspend fun hold(mac: DeviceDescription, channel: MessageChannel) {
-        val session = Session(channel)
+        val session = Session(mac.name, channel)
         // It replaces a session that this phone has not noticed is dead.
         sessions.getAndUpdate { it + (mac.id to session) }[mac.id]?.channel?.close()
         try {
@@ -248,6 +268,12 @@ class MacSessions(
                 ContentCase.SEND_TEXT -> {
                     requireContract(message.sendText.isValid && session.openOutgoingTexts.incrementAndGet() <= TextLimits.MAX_OPEN)
                     session.outgoingTexts.trySend(message.sendText)
+                }
+                ContentCase.START_MIRROR -> session.mirror.value = MirrorRequest(message.startMirror.id, session.macName)
+                ContentCase.STOP_MIRROR -> session.mirror.update { if (it?.id == message.stopMirror.id) null else it }
+                // One that is over still gets a few answers.
+                ContentCase.MIRROR_FRAME_RECEIVED -> session.mirror.value?.let {
+                    if (it.id == message.mirrorFrameReceived.id) it.received(message.mirrorFrameReceived)
                 }
                 // The Mac stays listed until this phone's user removes it.
                 ContentCase.NOT_LINKED -> return
@@ -380,6 +406,22 @@ class MacSessions(
                 session.channel.send(peerMessage { textResult = result })
             }
         }
+    }
+
+    /**
+     * Shows the screen to every connected Mac that asks for it, until
+     * cancelled. [show] is the whole answer to a request, and never fails. It
+     * is cancelled when the Mac wants to stop, or asks again. Other messages go
+     * in between the frames. Otherwise the same rules as [publish].
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun answerMirroring(show: (MirrorRequest) -> Flow<PeerMessage>) = forEachSession { session ->
+        session.mirror
+            // Stops [show], but never a message on its way: that would close the channel.
+            .flatMapLatest { request -> if (request == null) emptyFlow() else show(request) }
+            // Otherwise frames would wait here, where nobody counts them.
+            .buffer(Channel.RENDEZVOUS)
+            .collect { session.channel.send(it) }
     }
 
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */

@@ -25,6 +25,9 @@ import com.orbynx.orbynx_android.communication.fileListRequest
 import com.orbynx.orbynx_android.communication.fileStart
 import com.orbynx.orbynx_android.communication.imageRequest
 import com.orbynx.orbynx_android.communication.markReadRequest
+import com.orbynx.orbynx_android.communication.mirrorFrameReceived
+import com.orbynx.orbynx_android.communication.mirrorStarted
+import com.orbynx.orbynx_android.communication.mirrorStopped
 import com.orbynx.orbynx_android.communication.notificationImage
 import com.orbynx.orbynx_android.communication.notificationResult
 import com.orbynx.orbynx_android.communication.pageRequest
@@ -828,5 +831,84 @@ class MacSessionsTest {
         assertTrue(channel.closed)
         assertTrue(connected().isEmpty())
         assertTrue(dao.rows.value.isEmpty())
+    }
+
+    // The screen
+
+    /** Answers with its number, then goes on until it is cancelled. */
+    private inner class Mirror {
+        val requests = mutableListOf<MirrorRequest>()
+        val ended = mutableListOf<Int>()
+
+        fun show(request: MirrorRequest): Flow<PeerMessage> = flow {
+            requests += request
+            try {
+                emit(battery(request.id))
+                awaitCancellation()
+            } finally {
+                ended += request.id
+            }
+        }
+    }
+
+    @Test fun aMacStartsAndStopsTheScreen() = test {
+        val mirror = Mirror()
+        backgroundScope.launch { sessions.answerMirroring(mirror::show) }
+        val (channel, job) = connect()
+        channel.says(mirrorStarted(1))
+        runCurrent()
+        assertEquals(battery(1), channel.sent.value.last())
+        assertEquals("Studio", mirror.requests.single().mac)
+        assertEquals(0, mirror.requests.single().received.value.number)
+
+        channel.says(mirrorFrameReceived(1, 5))
+        channel.says(mirrorFrameReceived(2, 9)) // Not this one.
+        channel.says(mirrorStopped(2))
+        runCurrent()
+        assertEquals(5, mirror.requests.single().received.value.number)
+        assertTrue(mirror.ended.isEmpty())
+
+        channel.says(mirrorStopped(1))
+        channel.says(mirrorStopped(1))
+        channel.says(mirrorFrameReceived(1, 6)) // It was on its way.
+        channel.says(PING)
+        runCurrent()
+        assertEquals(listOf(1), mirror.ended)
+        assertEquals("the session goes on", PONG, channel.sent.value.last())
+        job.cancel()
+    }
+
+    @Test fun askingAgainOrLeavingEndsTheScreen() = test {
+        val mirror = Mirror()
+        backgroundScope.launch { sessions.answerMirroring(mirror::show) }
+        val (channel, job) = connect()
+        channel.says(mirrorStarted(1))
+        channel.says(PING)
+        runCurrent()
+        channel.says(mirrorStarted(2))
+        runCurrent()
+        assertEquals(listOf(1), mirror.ended)
+        assertEquals(battery(2), channel.sent.value.last())
+        channel.hangsUp()
+        job.join()
+        runCurrent()
+        assertEquals(listOf(1, 2), mirror.ended)
+    }
+
+    @Test fun framesWaitForASlowNetwork() = test {
+        var made = 0
+        backgroundScope.launch {
+            sessions.answerMirroring {
+                flow {
+                    while (true) emit(battery(++made))
+                }
+            }
+        }
+        val (channel, job) = connect()
+        channel.isStuck = true
+        channel.says(mirrorStarted(1))
+        runCurrent()
+        assertTrue("$made", made in 1..2)
+        job.cancel()
     }
 }
