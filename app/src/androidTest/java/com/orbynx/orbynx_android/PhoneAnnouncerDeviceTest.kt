@@ -35,7 +35,7 @@ class PhoneAnnouncerDeviceTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         if (Build.VERSION.SDK_INT >= 37) {
-            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+            FakeChat.automation.grantRuntimePermission(context.packageName, android.Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
         val nsd = context.getSystemService(NsdManager::class.java)
         val fingerprint = DeviceIdentity.generate().fingerprint
@@ -71,7 +71,7 @@ class PhoneAnnouncerDeviceTest {
         val context = instrumentation.targetContext
         val tethering = context.getSystemService(TetheringManager::class.java)
         val request = TetheringManager.TetheringRequest.Builder(TetheringManager.TETHERING_WIFI).build()
-        instrumentation.uiAutomation.adoptShellPermissionIdentity()
+        FakeChat.automation.adoptShellPermissionIdentity()
         val nsd = context.getSystemService(NsdManager::class.java)
         val fingerprint = DeviceIdentity.generate().fingerprint
         val announcements = MutableStateFlow(0)
@@ -110,7 +110,7 @@ class PhoneAnnouncerDeviceTest {
             job.cancelAndJoin()
             // Never leaves it on after a failure. Does nothing if it is off.
             tethering.stopTethering(request, context.mainExecutor, object : TetheringManager.StopTetheringCallback {})
-            instrumentation.uiAutomation.dropShellPermissionIdentity()
+            FakeChat.automation.dropShellPermissionIdentity()
         }
     }
 

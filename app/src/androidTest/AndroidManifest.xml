@@ -8,6 +8,10 @@
         <receiver
             android:name="com.orbynx.orbynx_android.FakeChatApp"
             android:exported="true" />
+        <activity
+            android:name="com.orbynx.orbynx_android.TouchPadActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
     </application>
 
 </manifest>

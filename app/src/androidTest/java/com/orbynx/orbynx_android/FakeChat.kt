@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android
 
 import android.Manifest
+import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,10 +15,13 @@ import com.orbynx.protocol.notificationPostedOrNull
 object FakeChat {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    /** Every test must use this one: the usual one turns off all accessibility services, and with them the control of the phone. */
+    val automation: UiAutomation get() = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+
     /** The app that posts, not Orbynx. */
     val packageName: String = instrumentation.context.packageName
 
-    fun prepare() = instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.POST_NOTIFICATIONS)
+    fun prepare() = automation.grantRuntimePermission(packageName, Manifest.permission.POST_NOTIFICATIONS)
 
     fun send(action: String, text: String? = null, kind: String? = null) = instrumentation.targetContext.sendBroadcast(
         Intent(action).setComponent(ComponentName(packageName, FakeChatApp::class.java.name))
@@ -28,7 +32,7 @@ object FakeChat {
     fun allowListener(context: Context, isAllowed: Boolean) {
         val command = if (isAllowed) "allow_listener" else "disallow_listener"
         val component = PhoneNotificationListener.component(context).flattenToString()
-        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("cmd notification $command $component"))
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("cmd notification $command $component"))
             .use { it.readBytes() }
     }
 

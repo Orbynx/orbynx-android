@@ -5,12 +5,19 @@ import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Display
+import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
@@ -19,6 +26,7 @@ import com.orbynx.orbynx_android.communication.NOT_LINKED
 import com.orbynx.orbynx_android.communication.PING
 import com.orbynx.orbynx_android.communication.PONG
 import com.orbynx.orbynx_android.communication.SecureChannel
+import com.orbynx.orbynx_android.communication.controlStateMessage
 import com.orbynx.orbynx_android.communication.deviceDescription
 import com.orbynx.orbynx_android.communication.dismissNotifications
 import com.orbynx.orbynx_android.communication.fileDownloadFailure
@@ -27,6 +35,7 @@ import com.orbynx.orbynx_android.communication.fileEnded
 import com.orbynx.orbynx_android.communication.fileListFailure
 import com.orbynx.orbynx_android.communication.fileListRequest
 import com.orbynx.orbynx_android.communication.imageRequest
+import com.orbynx.orbynx_android.communication.keyPressed
 import com.orbynx.orbynx_android.communication.mirrorEndedMessage
 import com.orbynx.orbynx_android.communication.mirrorFrameReceived
 import com.orbynx.orbynx_android.communication.mirrorStarted
@@ -34,6 +43,9 @@ import com.orbynx.orbynx_android.communication.mirrorStopped
 import com.orbynx.orbynx_android.communication.pageRequest
 import com.orbynx.orbynx_android.communication.pressNotification
 import com.orbynx.orbynx_android.communication.subscribed
+import com.orbynx.orbynx_android.communication.touch
+import com.orbynx.orbynx_android.communication.typed
+import com.orbynx.orbynx_android.control.PhoneControlService
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.security.DeviceIdentity
@@ -45,11 +57,14 @@ import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.MirrorVideo
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhoneNotification
+import com.orbynx.protocol.PressKey
 import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.peerMessage
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +72,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -198,7 +214,7 @@ class ForegroundServiceDeviceTest {
         waitUntil { "Showing this screen on Test Mac" in notificationTitles() && holdsWakeLock("SCREEN_DIM_WAKE_LOCK", "orbynx:mirroring") }
         // The home screen stays upright, whatever the rotation is.
         shell("am start -W -a android.settings.SETTINGS")
-        instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
+        FakeChat.automation.setRotation(UiAutomation.ROTATION_FREEZE_90)
         val turned = checkNotNull(watch()).mirrorVideo
         assertEquals(upright.width to upright.height, turned.height to turned.width)
         // Also while nothing moves.
@@ -218,7 +234,145 @@ class ForegroundServiceDeviceTest {
         channel.send(subscribed())
     }
 
-    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+    /**
+     * With the app closed: touches, types and presses buttons in another app,
+     * as the Mac's user does on the screen that it shows.
+     */
+    private suspend fun controlPhone(channel: SecureChannel) {
+        val screen = 7
+        val log = { shell("logcat -d -v raw -s ${TouchPadActivity.TAG}:I").lines().filter { it.isNotBlank() && !it.startsWith("---") } }
+        suspend fun wait(what: String, isDone: () -> Boolean) = withTimeoutOrNull(10_000) { waitUntil(isDone) }
+            ?: throw AssertionError("$what: ${log()} ${focus()}")
+        suspend fun press(key: PressKey.Key) = channel.send(keyPressed(screen, key))
+
+        channel.send(subscribed(Subscribe.Topic.TOPIC_CONTROL))
+        assertEquals(controlStateMessage(false), channel.receive(5_000))
+        allowControl(true)
+        assertEquals(controlStateMessage(true), channel.receive(20_000))
+        FakeChat.automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+        press(PressKey.Key.KEY_HOME) // No screen is shown yet, so this must do nothing.
+        shell("logcat -c")
+        shell("am start -W -n ${FakeChat.packageName}/${TouchPadActivity::class.java.name}")
+        wait("opened") { log().any { it.startsWith("AT ") } && "TouchPad" in focus() }
+        val (fieldX, fieldY) = log().last { it.startsWith("AT ") }.split(" ").drop(1).map { it.toInt() }
+
+        channel.send(mirrorStarted(screen))
+        waitUntil { "Show this screen on Test Mac?" in notificationTitles() }
+        app.getSystemService(NotificationManager::class.java).activeNotifications
+            .single { it.notification.extras.getString(Notification.EXTRA_TITLE) == "Show this screen on Test Mac?" }.notification.contentIntent.send()
+        val video = channel.receive(10_000).mirrorVideo
+        wait("the question is gone") { "TouchPad" in focus() }
+        delay(500)
+        val size = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).mode
+        // In pixels of the phone's screen.
+        suspend fun touch(phase: TouchScreen.Phase, x: Int, y: Int, time: Long = SystemClock.uptimeMillis()) = channel.send(
+            touch(screen, phase, x * video.width / size.physicalWidth, y * video.height / size.physicalHeight, time, video.width, video.height),
+        )
+        suspend fun tap(x: Int, y: Int) {
+            touch(TouchScreen.Phase.PHASE_DOWN, x, y)
+            delay(60)
+            touch(TouchScreen.Phase.PHASE_UP, x, y)
+        }
+
+        tap(500, 1_200)
+        wait("tap") { "CLICK" in log() }
+        val (x, y) = log().first { it.startsWith("DOWN") }.split(" ").drop(1).map { it.toInt() }
+        assertTrue("$x $y", abs(x - 500) <= 2 && abs(y - 1_200) <= 2)
+
+        shell("logcat -c")
+        touch(TouchScreen.Phase.PHASE_DOWN, 500, 1_200)
+        wait("long press") { "LONG" in log() }
+        touch(TouchScreen.Phase.PHASE_UP, 500, 1_200)
+        wait("let go") { log().any { it.startsWith("UP") } }
+        assertTrue("${log()}", "CLICK" !in log())
+
+        // A flick of 800 pixels in 200 ms, which is 4,000 pixels in a second.
+        shell("logcat -c")
+        touch(TouchScreen.Phase.PHASE_DOWN, 500, 1_800)
+        for (step in 1..25) {
+            delay(8)
+            touch(TouchScreen.Phase.PHASE_MOVE, 500, 1_800 - step * 32)
+        }
+        touch(TouchScreen.Phase.PHASE_UP, 500, 1_000)
+        wait("flick") { log().any { it.startsWith("UP") } }
+        val flick = log().filter { it.startsWith("MOVE") || it.startsWith("UP") }.map { it.split(" ") }
+        assertTrue("$flick", flick.size > 5 && abs(flick.last()[2].toInt() - 1_000) <= 2)
+        // A busy emulator holds up single events, so not only the last one counts.
+        assertTrue("$flick", flick.drop(flick.size / 2).any { it[4].toInt() in -9_000..-1_500 })
+
+        tap(fieldX, fieldY)
+        channel.send(typed(screen, "Hé 👩‍💻xy"))
+        press(PressKey.Key.KEY_BACKSPACE)
+        press(PressKey.Key.KEY_LEFT)
+        press(PressKey.Key.KEY_DELETE)
+        channel.send(typed(screen, "!"))
+        press(PressKey.Key.KEY_ENTER)
+        wait("typed") { log().any { it.startsWith("FIELD") } }
+        assertEquals("FIELD ${EditorInfo.IME_ACTION_SEARCH} [Hé 👩‍💻!]", log().last { it.startsWith("FIELD") })
+
+        val audio = app.getSystemService(AudioManager::class.java)
+        fun volumes() = listOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION).map(audio::getStreamVolume)
+        val before = volumes()
+        // While nothing plays, the first press only shows Android's slider, like the phone's own button.
+        suspend fun pressVolume(key: PressKey.Key, isDone: () -> Boolean) {
+            for (attempt in 1..6) {
+                press(key)
+                delay(700)
+                if (isDone()) return
+            }
+            throw AssertionError("$key: $before ${volumes()}")
+        }
+        pressVolume(PressKey.Key.KEY_VOLUME_DOWN) { volumes().sum() < before.sum() }
+        val lower = volumes()
+        pressVolume(PressKey.Key.KEY_VOLUME_UP) { volumes().sum() > lower.sum() }
+
+        press(PressKey.Key.KEY_NOTIFICATIONS)
+        wait("notifications") { "NotificationShade" in focus() }
+        press(PressKey.Key.KEY_BACK)
+        wait("back") { "TouchPad" in focus() }
+        press(PressKey.Key.KEY_RECENTS)
+        wait("recents") { "Launcher" in focus() }
+        press(PressKey.Key.KEY_HOME)
+        shell("am start -W -n ${FakeChat.packageName}/${TouchPadActivity::class.java.name}")
+        wait("open again") { "TouchPad" in focus() }
+        press(PressKey.Key.KEY_HOME)
+        wait("home") { "Launcher" in focus() }
+        press(PressKey.Key.KEY_POWER_MENU)
+        wait("power menu") { "Launcher" !in focus() }
+        press(PressKey.Key.KEY_BACK)
+        wait("menu closed") { "Launcher" in focus() }
+
+        // Turns the screen off, and on again if Android goes on recording.
+        val power = app.getSystemService(PowerManager::class.java)
+        press(PressKey.Key.KEY_POWER)
+        wait("screen off") { !power.isInteractive }
+        delay(1_000)
+        val isStillShown = "Showing this screen on Test Mac" in notificationTitles()
+        if (isStillShown) {
+            press(PressKey.Key.KEY_POWER)
+            wait("screen on") { power.isInteractive }
+        } else {
+            shell("input keyevent KEYCODE_WAKEUP")
+        }
+        shell("wm dismiss-keyguard")
+        channel.send(mirrorStopped(screen))
+        channel.send(PING)
+        while (channel.receive(5_000) != PONG) { }
+        waitUntil { "Connected to Test Mac" in notificationTitles() }
+        allowControl(false)
+        while (channel.receive(5_000) != controlStateMessage(false)) { }
+        channel.send(subscribed())
+    }
+
+    /** One for each display: the recording is another one. */
+    private fun focus() = shell("dumpsys window").lines().filter { "mCurrentFocus" in it }.joinToString { it.trim() }
+
+    private fun allowControl(isAllowed: Boolean) {
+        val service = ComponentName(app, PhoneControlService::class.java).flattenToString()
+        shell(if (isAllowed) "settings put secure enabled_accessibility_services $service" else "settings delete secure enabled_accessibility_services")
+    }
+
+    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(FakeChat.automation.executeShellCommand(command))
         .use { it.readBytes().decodeToString() }
 
     private fun holdsWakeLock(level: String = "PARTIAL_WAKE_LOCK", name: String = "orbynx:transfer") =
@@ -226,14 +380,14 @@ class ForegroundServiceDeviceTest {
 
     @Test fun aMacStaysConnectedWithoutTheAppOnScreen() = runBlocking(Dispatchers.IO) {
         assumeTrue("a Mac is linked", app.devices.devices.first().isEmpty())
-        instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        FakeChat.automation.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         if (Build.VERSION.SDK_INT >= 37) {
-            instrumentation.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.ACCESS_LOCAL_NETWORK)
+            FakeChat.automation.grantRuntimePermission(app.packageName, Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
         val macKey = DeviceIdentity.generate()
         val couldReadNotifications = PhoneNotificationListener.isAllowed(app)
         try {
-            withTimeout(120_000) {
+            withTimeout(180_000) {
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.start(app)
                 waitUntil { foregroundServices() == setOf(".background.ForegroundService") }
@@ -255,6 +409,7 @@ class ForegroundServiceDeviceTest {
                 download(channel)
                 useNotifications(channel)
                 showScreen(channel)
+                controlPhone(channel)
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
@@ -268,10 +423,11 @@ class ForegroundServiceDeviceTest {
             }
         } finally {
             FakeChat.allowListener(app, couldReadNotifications)
+            allowControl(false)
             shell("appops set ${app.packageName} PROJECT_MEDIA default")
             // Without this, the screen would stay turned.
-            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
-            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            FakeChat.automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            FakeChat.automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
             shell("input keyevent KEYCODE_HOME")
             app.devices.revoke(mac.id)
         }

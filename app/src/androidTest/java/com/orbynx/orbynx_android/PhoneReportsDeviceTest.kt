@@ -27,7 +27,7 @@ class PhoneReportsDeviceTest {
 
     private fun allow(isAllowed: Boolean) {
         val mode = if (isAllowed) "allow" else "default"
-        instrumentation.uiAutomation.executeShellCommand("appops set ${context.packageName} GET_USAGE_STATS $mode").use {
+        FakeChat.automation.executeShellCommand("appops set ${context.packageName} GET_USAGE_STATS $mode").use {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes()
         }
     }

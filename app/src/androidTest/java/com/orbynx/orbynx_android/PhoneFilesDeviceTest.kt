@@ -31,7 +31,7 @@ class PhoneFilesDeviceTest {
 
     /** It stays allowed: the system ends the app, and so the test, when it is taken back. */
     @Before fun allow() {
-        instrumentation.uiAutomation.executeShellCommand("appops set ${app.packageName} MANAGE_EXTERNAL_STORAGE allow").use {
+        FakeChat.automation.executeShellCommand("appops set ${app.packageName} MANAGE_EXTERNAL_STORAGE allow").use {
             ParcelFileDescriptor.AutoCloseInputStream(it).readBytes()
         }
         assertTrue(app.files.isAllowed())
