@@ -20,6 +20,12 @@ import com.orbynx.orbynx_android.communication.fileData
 import com.orbynx.orbynx_android.communication.fileDownloadRequest
 import com.orbynx.orbynx_android.communication.fileEnded
 import com.orbynx.orbynx_android.communication.fileList
+import com.orbynx.orbynx_android.communication.CallLimits
+import com.orbynx.orbynx_android.communication.callAudioChanged
+import com.orbynx.orbynx_android.communication.callControlled
+import com.orbynx.orbynx_android.communication.callListRequest
+import com.orbynx.orbynx_android.communication.callPlaced
+import com.orbynx.orbynx_android.communication.callResult
 import com.orbynx.orbynx_android.communication.fileListFailure
 import com.orbynx.orbynx_android.communication.fileListRequest
 import com.orbynx.orbynx_android.communication.fileStart
@@ -52,6 +58,7 @@ import com.orbynx.protocol.AlbumListRequest
 import com.orbynx.protocol.BatteryStatus
 import com.orbynx.protocol.ContactListRequest
 import com.orbynx.protocol.ConversationListRequest
+import com.orbynx.protocol.CallAction
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListFailure
@@ -484,6 +491,61 @@ class MacSessionsTest {
         channel.says(loadThumbnail(19))
         job.join()
         assertTrue(connected().isEmpty())
+    }
+
+    // Calls
+
+    private fun listCalls(id: Int) = peerMessage { listCalls = callListRequest(id, pageRequest(100)) }
+    private fun noCalls(id: Int) = peerMessage { filesFailed = fileListFailure(id, FileListFailure.Reason.REASON_UNREADABLE) }
+    private fun callDone(request: Int) = peerMessage { callResult = callResult(request, null) }
+
+    @Test fun listsAndHandlesCalls() = test {
+        val (channel, job) = connect()
+        val requests = listOf(callPlaced(1, "+15550100"), callControlled(2, "c1", CallAction.CALL_ACTION_END), callAudioChanged(3, muted = true))
+        requests.forEach(channel::says) // Kept until the service runs.
+        channel.says(listCalls(1))
+        val performed = ArrayList<PeerMessage>()
+        val service = launch {
+            sessions.answerCalls({ noCalls(it.id) }) {
+                performed += it
+                callResult(performed.size, null)
+            }
+        }
+        runCurrent()
+        assertEquals("in this order", requests, performed)
+        assertEquals(setOf(noCalls(1), callDone(1), callDone(2), callDone(3)), channel.sent.value.drop(1).toSet())
+        service.cancel()
+        runCurrent()
+        assertEquals("the session goes on", setOf("mac-1"), connected())
+        job.cancel()
+    }
+
+    @Test fun tooManyRequestsForCallsEndTheSession() = test {
+        val service = launch { sessions.answerCalls({ noCalls(it.id) }) { awaitCancellation() } }
+        val (channel, job) = connect()
+        for (request in 1..CallLimits.MAX_OPEN) channel.says(callAudioChanged(request, muted = true))
+        channel.says(listCalls(9))
+        channel.says(PING)
+        runCurrent()
+        assertEquals("the history doesn't wait", setOf(noCalls(9), PONG), channel.sent.value.drop(1).toSet())
+        channel.says(callAudioChanged(17, muted = true))
+        job.join()
+        assertTrue(connected().isEmpty())
+        service.cancel()
+    }
+
+    @Test fun aCallOutsideTheContractIsNeverMade() = test {
+        val service = launch { sessions.answerCalls({ noCalls(it.id) }) { error("performed") } }
+        val refused = listOf("", "12", "*100#", "+1 555", "tel:911", "1".repeat(21)).map { callPlaced(1, it) } +
+            callControlled(1, "", CallAction.CALL_ACTION_END) + callControlled(1, "a".repeat(65), CallAction.CALL_ACTION_END) +
+            callAudioChanged(1) + callAudioChanged(1, device = "")
+        for (message in refused) {
+            val (channel, job) = connect()
+            channel.says(message)
+            job.join()
+            assertTrue(message.toString(), connected().isEmpty())
+        }
+        service.cancel()
     }
 
     // Texts

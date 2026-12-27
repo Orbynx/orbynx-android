@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.CallLimits
 import com.orbynx.orbynx_android.communication.ControlLimits
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
@@ -12,6 +13,8 @@ import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.protocol.AlbumListRequest
+import com.orbynx.protocol.CallListRequest
+import com.orbynx.protocol.CallResult
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListRequest
@@ -126,6 +129,15 @@ class MacSessions(
         /** Those without an answer yet. */
         val openOutgoingTexts = AtomicInteger()
 
+        /** Pages of the calls, like [fileRequests]. */
+        val callListRequests = Channel<CallListRequest>(MAX_FILE_REQUESTS, BufferOverflow.DROP_OLDEST)
+
+        /** What the Mac's user wants with calls, in this order. None may get lost. */
+        val callRequests = Channel<PeerMessage>(Channel.UNLIMITED)
+
+        /** Those without an answer yet. */
+        val openCallRequests = AtomicInteger()
+
         /** `null` while the Mac doesn't want to see the screen. */
         val mirror = MutableStateFlow<MirrorRequest?>(null)
 
@@ -163,7 +175,8 @@ class MacSessions(
      * heartbeat. [publish] sends what the Mac subscribed to, [answerFiles] the
      * folders it asks for, [answerPhotos] the photos, [answerTexts] the texts,
      * [sendFiles] the files it downloads, [answerMirroring] shows it the
-     * screen, [answerControl] does what its user does there, and
+     * screen, [answerControl] does what its user does there, [answerCalls]
+     * handles calls, and
      * [answerNotifications] does what it wants with the notifications.
      */
     suspend fun answer(visitor: TCPConnection) {
@@ -288,6 +301,22 @@ class MacSessions(
                     requireContract(message.typeText.isValid)
                     session.control(message.typeText.id, message)
                 }
+                ContentCase.LIST_CALLS -> {
+                    requireContract(message.listCalls.hasPage())
+                    session.callListRequests.trySend(message.listCalls)
+                }
+                ContentCase.PLACE_CALL -> {
+                    requireContract(message.placeCall.isValid)
+                    session.handleCall(message)
+                }
+                ContentCase.CONTROL_CALL -> {
+                    requireContract(message.controlCall.isValid)
+                    session.handleCall(message)
+                }
+                ContentCase.CHANGE_CALL_AUDIO -> {
+                    requireContract(message.changeCallAudio.isValid)
+                    session.handleCall(message)
+                }
                 // The Mac stays listed until this phone's user removes it.
                 ContentCase.NOT_LINKED -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -298,6 +327,11 @@ class MacSessions(
     private fun Session.request(message: PeerMessage) {
         requireContract(openNotificationRequests.incrementAndGet() <= NotificationLimits.MAX_OPEN)
         notificationRequests.trySend(message)
+    }
+
+    private fun Session.handleCall(message: PeerMessage) {
+        requireContract(openCallRequests.incrementAndGet() <= CallLimits.MAX_OPEN)
+        callRequests.trySend(message)
     }
 
     /** One for a screen that the Mac has stopped, or never asked for, is ignored. */
@@ -451,6 +485,28 @@ class MacSessions(
      */
     suspend fun answerControl(perform: suspend (MirrorRequest, PeerMessage) -> Unit) = forEachSession { session ->
         for ((request, message) in session.inputs) perform(request, message)
+    }
+
+    /**
+     * Answers every connected Mac that asks for the history of calls, and
+     * carries out what its user wants with calls, one after the other, until
+     * cancelled. [list] and [perform] always have an answer. The history can
+     * be long, so it holds up nothing else. Otherwise the same rules as
+     * [publish].
+     */
+    suspend fun answerCalls(
+        list: suspend (CallListRequest) -> PeerMessage,
+        perform: suspend (PeerMessage) -> CallResult,
+    ) = forEachSession { session ->
+        coroutineScope {
+            launch { for (request in session.callListRequests) session.channel.send(list(request)) }
+            for (request in session.callRequests) {
+                val result = perform(request)
+                // Before the answer, because the Mac may use it for the next request at once.
+                session.openCallRequests.decrementAndGet()
+                session.channel.send(peerMessage { callResult = result })
+            }
+        }
     }
 
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */
