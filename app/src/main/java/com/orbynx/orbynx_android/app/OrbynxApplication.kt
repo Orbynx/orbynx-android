@@ -10,6 +10,9 @@ import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
+import com.orbynx.orbynx_android.calls.PhoneCalls
+import com.orbynx.orbynx_android.calls.SystemCallLog
+import com.orbynx.orbynx_android.calls.SystemCalls
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.control.SavedStayUnlocked
@@ -76,6 +79,9 @@ class OrbynxApplication : Application() {
 
     val storedTexts by lazy { SystemTexts(this) }
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
+
+    val systemCalls by lazy { SystemCalls(this) }
+    val calls by lazy { PhoneCalls(SystemCallLog(this, storedTexts::contacts), systemCalls, systemCalls::canManageCalls, systemCalls::place) }
 
     val control = PhoneControl()
     val stayUnlocked by lazy {

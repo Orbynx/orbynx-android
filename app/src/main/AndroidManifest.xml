@@ -31,6 +31,19 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <!-- Linked Macs see who calls, answer, decline and make calls, and list the history. Asked for at runtime. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!--
+        Linked Macs mute a call and choose its microphone. Android has no switch for it. It is
+        turned on once with adb (scripts/install.sh of orbynx-mac). Everything else works without it.
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_ONGOING_CALLS"
+        tools:ignore="ProtectedPermissions" />
+
     <!--
         Linked Macs stay connected when the app is closed. The "connected device"
         type covers devices on the network. It needs one of a list of
@@ -102,6 +115,19 @@
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!--
+            Follows and handles calls next to the app for calls. It shows nothing. The system
+            starts it during a call if Orbynx has MANAGE_ONGOING_CALLS, and only the system can.
+            It must be exported, or some versions don't find it.
+        -->
+        <service
+            android:name=".calls.PhoneCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
             </intent-filter>
         </service>
         <!--
