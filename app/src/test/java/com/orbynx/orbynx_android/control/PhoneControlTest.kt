@@ -8,6 +8,8 @@ import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PressKey.Key
 import com.orbynx.protocol.TouchScreen.Phase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -45,6 +47,16 @@ class PhoneControlTest {
         override suspend fun type(text: String) {
             log += "\"$text\""
         }
+
+        var staysUnlocked = false
+        override suspend fun keepUnlocked() {
+            staysUnlocked = true
+            try {
+                awaitCancellation()
+            } finally {
+                staysUnlocked = false
+            }
+        }
     }
 
     private val target = FakeTarget()
@@ -59,6 +71,22 @@ class PhoneControlTest {
     private suspend fun TestScope.does(vararg inputs: PeerMessage) {
         for (input in inputs) control.handle(input, video)
         testScheduler.advanceTimeBy(1_000)
+    }
+
+    @Test fun itStaysUnlockedOnlyWhileTheControlIsAllowed() = runTest {
+        val job = backgroundScope.launch { control.keepUnlocked() }
+        runCurrent()
+        assertFalse(target.staysUnlocked)
+        control.connected(target)
+        runCurrent()
+        assertTrue(target.staysUnlocked)
+        control.disconnected(target)
+        runCurrent()
+        assertFalse(target.staysUnlocked)
+        control.connected(target)
+        runCurrent()
+        job.cancelAndJoin()
+        assertFalse(target.staysUnlocked)
     }
 
     private fun down(x: Int, y: Int, time: Long = 0) = touch(6, Phase.PHASE_DOWN, x, y, time)

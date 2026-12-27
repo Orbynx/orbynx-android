@@ -9,6 +9,7 @@ import com.orbynx.protocol.TouchScreen.Phase
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -35,6 +36,12 @@ interface ControlTarget {
     suspend fun press(key: PressKey.Key)
 
     suspend fun type(text: String)
+
+    /**
+     * Keeps the screen on until cancelled, and with it this phone unlocked. It
+     * gets dark while nobody touches the phone itself. What a Mac shows doesn't.
+     */
+    suspend fun keepUnlocked()
 }
 
 /**
@@ -87,6 +94,9 @@ class PhoneControl {
             else -> Unit
         }
     }
+
+    /** Keeps this phone unlocked until cancelled, whenever its user allows the control. See [StayUnlocked]. */
+    suspend fun keepUnlocked(): Unit = target.collectLatest { it?.keepUnlocked() }
 
     /** Lifts the finger, if it is down. */
     suspend fun release() = inputs.send(Input.Release)

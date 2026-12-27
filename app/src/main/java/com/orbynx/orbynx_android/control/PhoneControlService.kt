@@ -4,16 +4,22 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.accessibilityservice.InputMethod.AccessibilityInputConnection
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import com.orbynx.orbynx_android.app.OrbynxApplication
@@ -21,7 +27,9 @@ import com.orbynx.orbynx_android.mirroring.PixelSize
 import com.orbynx.protocol.PressKey.Key
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,6 +80,7 @@ class PhoneControlService : AccessibilityService(), ControlTarget {
                 points.drop(1).forEach { lineTo(it.x.toFloat(), it.y.toFloat()) }
             }
             mayOpenField = true
+            if (begins) lastFinger = SystemClock.uptimeMillis()
             val last = finger
             finger = null
             val stroke = when {
@@ -101,6 +110,53 @@ class PhoneControlService : AccessibilityService(), ControlTarget {
                 if (!dispatchGesture(gesture, callback, null)) continuation.resume(false)
             }
         } ?: true
+
+    // The screen
+
+    /** When a Mac's finger went down. */
+    private var lastFinger = 0L
+
+    /**
+     * A window of one transparent pixel. Its flag keeps the screen on, which
+     * needs no permission. It turns down the light of the screen instead of
+     * covering it, because a cover would be in the recording too.
+     */
+    @SuppressLint("ClickableViewAccessibility") // Nobody can touch it.
+    override suspend fun keepUnlocked(): Unit = withContext(Dispatchers.Main) {
+        val touches = Channel<Unit>(Channel.CONFLATED)
+        val view = object : View(this@PhoneControlService) {
+            /** Android tells only that someone touched the screen, not where. */
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                val isFromMac = SystemClock.uptimeMillis() - lastFinger < MAC_FINGER_MILLIS
+                if (event.action == MotionEvent.ACTION_OUTSIDE && !isFromMac) touches.trySend(Unit)
+                return false
+            }
+        }
+        val layout = WindowManager.LayoutParams(
+            1, 1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            title = "Orbynx keeps the screen on"
+        }
+        val windows = getSystemService(WindowManager::class.java)
+        try {
+            windows.addView(view, layout)
+        } catch (_: WindowManager.BadTokenException) {
+            return@withContext // The user turned the control off just now.
+        }
+        try {
+            StayUnlocked.isDark(touches.receiveAsFlow()).collect { isDark ->
+                layout.screenBrightness = if (isDark) DARK else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                if (view.parent != null) windows.updateViewLayout(view, layout)
+            }
+        } finally {
+            // The system takes it away itself when it ends this service.
+            if (view.parent != null) windows.removeViewImmediate(view)
+        }
+    }
 
     // Keys
 
@@ -217,6 +273,9 @@ class PhoneControlService : AccessibilityService(), ControlTarget {
         const val PATIENCE_MILLIS = 2_000L
         const val WAKE_MILLIS = 1_000L
         const val FIELD_MILLIS = 1_000L
+        const val MAC_FINGER_MILLIS = 1_000L
+        /** Of the full brightness. Almost off, but someone who looks for the phone still sees it. */
+        const val DARK = 0.01f
         val TYPING_KEYS = setOf(
             Key.KEY_BACKSPACE, Key.KEY_DELETE, Key.KEY_ENTER, Key.KEY_TAB, Key.KEY_LEFT, Key.KEY_RIGHT, Key.KEY_UP, Key.KEY_DOWN,
         )
