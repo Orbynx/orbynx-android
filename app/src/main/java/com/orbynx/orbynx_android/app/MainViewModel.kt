@@ -73,6 +73,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Whether this phone's user allowed Orbynx to read the contacts. */
     val sharesContacts: StateFlow<Boolean> = _sharesContacts.asStateFlow()
 
+    /** Whether this phone's user allowed Macs to control it. The system tells about a change. */
+    val allowsControl: StateFlow<Boolean> =
+        app.control.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.control.isAllowedNow)
+
     private val _runsWithScreenOff = MutableStateFlow(false)
     /** Whether this phone's user exempted Orbynx from the battery optimization. */
     val runsWithScreenOff: StateFlow<Boolean> = _runsWithScreenOff.asStateFlow()

@@ -130,6 +130,9 @@ private fun Context.openNotificationAccessSettings() = openSettings(
     Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
 )
 
+/** Orbynx's own page there has no public address. */
+private fun Context.openControlSettings() = openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), Settings.ACTION_SETTINGS)
+
 /** Orbynx's app info. Its battery page has no public address of its own. */
 private fun Context.openBatterySettings() =
     openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
@@ -233,6 +236,7 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val sharesNotifications by model.sharesNotifications.collectAsStateWithLifecycle()
                                 val sharesTexts by model.sharesTexts.collectAsStateWithLifecycle()
                                 val sharesContacts by model.sharesContacts.collectAsStateWithLifecycle()
+                                val allowsControl by model.allowsControl.collectAsStateWithLifecycle()
                                 val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
                                 // They may have changed in the system settings.
                                 LifecycleResumeEffect(Unit) {
@@ -242,11 +246,12 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val context = LocalContext.current
                                 MacScreen(
                                     mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
-                                    runsWithScreenOff,
+                                    allowsControl, runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
                                     onAllowNotifications = { context.openNotificationAccessSettings() },
                                     onAllowTexts = rememberTextAccess(onAnswer = model::checkAccess),
+                                    onAllowControl = { context.openControlSettings() },
                                     onOpenBattery = { context.openBatterySettings() },
                                     onClose = model::openDevices,
                                 )

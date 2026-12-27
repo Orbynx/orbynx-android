@@ -44,12 +44,15 @@ fun MacScreen(
     sharesTexts: Boolean,
     /** The same for the contacts, for the names. */
     sharesContacts: Boolean,
+    /** Whether the user allowed Macs to control this phone. */
+    allowsControl: Boolean,
     /** Whether the user exempted Orbynx from the battery optimization. */
     runsWithScreenOff: Boolean,
     onAllowScreenTime: () -> Unit,
     onAllowFiles: () -> Unit,
     onAllowNotifications: () -> Unit,
     onAllowTexts: () -> Unit,
+    onAllowControl: () -> Unit,
     onOpenBattery: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -92,6 +95,12 @@ fun MacScreen(
             )
             InfoRow("Battery", "Level and charging")
             InfoRow("Screen", "Live, only after you allow it here, each time")
+            SharedWithAccess(
+                "Control", allowsControl, "Touch, typing and buttons, only while a Mac shows this screen",
+                "To use this phone from your Macs while they show its screen, turn on Orbynx in the accessibility settings, under Downloaded apps. " +
+                    "If the switch is blocked, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
+                "Allow Control", onAllowControl,
+            )
             SharedWithAccess(
                 "Screen time", sharesScreenTime, "The last 7 days, by app",
                 "To share it, turn on Usage access for Orbynx in the system settings.", "Allow Screen Time", onAllowScreenTime,
