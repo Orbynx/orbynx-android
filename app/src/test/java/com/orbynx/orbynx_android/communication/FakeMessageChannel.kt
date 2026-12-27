@@ -20,11 +20,8 @@ class FakeMessageChannel(override val remotePublicKey: ByteArray = ByteArray(32)
     /** The Mac no longer reads, so sending waits. */
     var isStuck = false
 
-    /** The message that never leaves, while others do. */
-    var stuckMessage: PeerMessage? = null
-
     override suspend fun send(message: PeerMessage) {
-        if (isStuck || message == stuckMessage) awaitCancellation()
+        if (isStuck) awaitCancellation()
         if (closed || message == failsToSend) {
             incoming.close(NetworkError.ConnectionClosed())
             throw NetworkError.ConnectionClosed()

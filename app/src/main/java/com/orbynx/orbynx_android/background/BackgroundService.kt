@@ -1,0 +1,112 @@
+package com.orbynx.orbynx_android.background
+
+import com.orbynx.orbynx_android.devices.session.MacSessions
+import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.messages.PhoneTexts
+import com.orbynx.orbynx_android.notifications.PhoneNotifications
+import com.orbynx.orbynx_android.photos.PhonePhotos
+import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.peerMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Work for linked Macs that goes on when the app is closed. It knows nothing
+ * about Android services: a [ForegroundService] creates it and keeps it alive.
+ */
+interface BackgroundService {
+    /** Works until cancelled. Returns early only if it can't work at all. */
+    suspend fun run()
+}
+
+/**
+ * Keeps this phone online: linked Macs find it, open a session and get an
+ * answer to each heartbeat.
+ */
+class PresenceService(private val announcer: PhoneAnnouncer) : BackgroundService {
+    override suspend fun run() = try {
+        announcer.run()
+    } catch (_: SecurityError) {
+        // The home screen already says that the identity can't be read.
+    }
+}
+
+/** Sends the battery and the screen time to the connected Macs that subscribed to them. */
+class ReportService(
+    private val sessions: MacSessions,
+    /** By topic. */
+    private val reports: Map<Subscribe.Topic, Flow<PeerMessage>>,
+) : BackgroundService {
+    override suspend fun run() = sessions.publish(reports)
+}
+
+/** Lists this phone's folders for the connected Macs that ask for them. */
+class FileService(private val sessions: MacSessions, private val files: PhoneFiles) : BackgroundService {
+    override suspend fun run() = sessions.answerFiles { withContext(Dispatchers.IO) { files.list(it) } }
+}
+
+/** Lists this phone's albums and photos for the connected Macs, and sends small pictures of them. */
+class PhotoService(private val sessions: MacSessions, private val photos: PhonePhotos) : BackgroundService {
+    override suspend fun run() = sessions.answerPhotos(
+        albums = { withContext(Dispatchers.IO) { photos.albums(it) } },
+        list = { withContext(Dispatchers.IO) { photos.list(it) } },
+        thumbnail = { withContext(Dispatchers.IO) { photos.thumbnail(it) } },
+    )
+}
+
+/**
+ * Sends this phone's notifications to the connected Macs that subscribed to
+ * them, and does what their users want with them: clear, reply and more.
+ */
+class NotificationService(
+    private val sessions: MacSessions,
+    private val notifications: PhoneNotifications,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { notifications.keepListening() }
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_NOTIFICATIONS to notifications.updates().flowOn(Dispatchers.Default))) }
+        sessions.answerNotifications(
+            perform = { withContext(Dispatchers.Default) { notifications.perform(it) } },
+            image = { withContext(Dispatchers.Default) { notifications.image(it) } },
+        )
+    }
+}
+
+/**
+ * Lists this phone's texts and contacts for the connected Macs, tells them when
+ * something changed, and sends the texts that their users write.
+ */
+class TextService(private val sessions: MacSessions, private val texts: PhoneTexts) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        val changes = texts.changes().map { peerMessage { textsChanged = it } }.flowOn(Dispatchers.IO)
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_TEXTS to changes)) }
+        sessions.answerTexts(
+            list = { withContext(Dispatchers.IO) { texts.answer(it) } },
+            markRead = { withContext(Dispatchers.IO) { texts.markRead(it) } },
+            send = { withContext(Dispatchers.IO) { texts.send(it) } },
+        )
+    }
+}
+
+/** Sends this phone's files to the connected Macs that download them. */
+class TransferService(
+    private val sessions: MacSessions,
+    private val files: PhoneFiles,
+    /** Keeps the phone from sleeping until cancelled. */
+    private val stayAwake: suspend () -> Unit,
+) : BackgroundService {
+    override suspend fun run() = coroutineScope {
+        // Only during a transfer: a phone that never sleeps is soon empty.
+        launch { sessions.isSending.collectLatest { if (it) stayAwake() } }
+        sessions.sendFiles(files::read)
+    }
+}

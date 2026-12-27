@@ -1,15 +1,22 @@
 package com.orbynx.orbynx_android.app
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.net.nsd.NsdManager
+import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
-import com.orbynx.orbynx_android.background.ServiceProvider
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
+import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
+import com.orbynx.orbynx_android.devices.session.MacSessions
+import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
@@ -28,7 +35,10 @@ import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.orbynx_android.shared.ThemeStore
+import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** Creates the app's services, one of each. */
@@ -61,8 +71,26 @@ class OrbynxApplication : Application() {
     val storedTexts by lazy { SystemTexts(this) }
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
-    val services by lazy { ServiceProvider(this) }
-    val sessions get() = services.sessions
+    /** What Macs can subscribe to, by topic, except for the notifications and texts. */
+    val reports by lazy {
+        mapOf(
+            Subscribe.Topic.TOPIC_BATTERY to batteryStatus().map { peerMessage { battery = it } },
+            Subscribe.Topic.TOPIC_SCREEN_TIME to screenTime.reports().map { peerMessage { this.screenTime = it } },
+        )
+    }
+    val sessions by lazy {
+        MacSessions(devices, ThisPhone(this)::describe) { visitor ->
+            SecureChannel.respond(visitor, identity.loadOrCreate())
+        }
+    }
+    val announcer by lazy {
+        PhoneAnnouncer(
+            devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer, LocalNetwork.changes(this),
+        ) { name, port ->
+            // Without the permission, returning makes it try again later.
+            if (canUseLocalNetwork()) getSystemService(NsdManager::class.java).announce(name, port)
+        }
+    }
     val pairing by lazy {
         PairingService(PairingSessionValidator(), devices, ThisPhone(this)::describe) { session ->
             val (phone, connection) = withContext(Dispatchers.IO) {
@@ -79,4 +107,8 @@ class OrbynxApplication : Application() {
      * with its foreground services.
      */
     fun runsWithScreenOff(): Boolean = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    /** Android 17 asks the user, when the scanner opens. Older versions always allow it. */
+    private fun canUseLocalNetwork() = Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 }

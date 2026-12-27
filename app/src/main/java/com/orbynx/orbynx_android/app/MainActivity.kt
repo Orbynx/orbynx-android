@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
         // They go on when the app is closed, but only an app on screen may start them.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                model.isLinked.collect { if (it) ForegroundService.start(this@MainActivity) }
+                model.isLinked.collect { if (it) ForegroundService.startAll(this@MainActivity) }
             }
         }
     }
@@ -155,7 +155,7 @@ private fun AskForNotifications() {
     val context = LocalContext.current
     val request = rememberLauncherForActivityResult(RequestPermission()) { isAllowed ->
         // The system dropped the notification that was posted before.
-        if (isAllowed) ForegroundService.start(context)
+        if (isAllowed) ForegroundService.startAll(context)
     }
     // Does nothing if it is allowed already. Saved, so turning the phone doesn't ask again.
     var hasAsked by rememberSaveable { mutableStateOf(false) }
