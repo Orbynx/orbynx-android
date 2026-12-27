@@ -3,6 +3,8 @@ package com.orbynx.orbynx_android.messages
 import com.orbynx.orbynx_android.communication.MAX_PAGE_ITEMS
 import com.orbynx.orbynx_android.communication.PhotoLimits
 import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.TimePosition
+import com.orbynx.orbynx_android.communication.after
 import com.orbynx.orbynx_android.communication.contactsMessage
 import com.orbynx.orbynx_android.communication.conversationsMessage
 import com.orbynx.orbynx_android.communication.cursorOrNull
@@ -196,7 +198,7 @@ class PhoneTexts(
         val thread = request.conversation.toLongOrNull() ?: return
         val seen = store.texts(thread)?.find { it.id.toString() == request.text }?.position ?: return
         synchronized(marks) { // Several Macs may do this at once.
-            val last = marks[thread]?.let(Position::parse)
+            val last = marks[thread]?.let(TimePosition::parse)
             if (last != null && seen <= last) return
             marks[thread] = seen.toString()
         }
@@ -205,7 +207,7 @@ class PhoneTexts(
 
     /** How many texts of one conversation neither this phone's app for texts nor a Mac has shown. */
     private fun unread(texts: List<StoredText>): Int {
-        val seen = marks[texts.first().thread]?.let(Position::parse)
+        val seen = marks[texts.first().thread]?.let(TimePosition::parse)
         return texts.count { it.isUnread && (seen == null || it.position > seen) }
     }
 
@@ -232,7 +234,7 @@ class PhoneTexts(
         val recipients: List<Conversation.Recipient>,
         val unread: Int,
     ) {
-        val position = Position(text.time, text.thread)
+        val position = TimePosition(text.time, text.thread)
     }
 
     /** One text to several numbers is stored once for each of them. */
@@ -278,27 +280,7 @@ class PhoneTexts(
 
     private fun <T> List<T>.take(request: PageRequest) = take(request.limit.coerceIn(1, MAX_PAGE_ITEMS))
 
-    /** What comes after the page before. `null` for a cursor that this phone never sent. */
-    private fun <T> List<T>.after(request: PageRequest, position: (T) -> Position): List<T>? {
-        val last = Position.parse(request.cursorOrNull ?: return this) ?: return null
-        // By position, not by number: a new text comes first and moves all others.
-        return filter { position(it) < last }
-    }
-
-    /** Where something belongs in time. Written as text, it is the cursor of a page. */
-    private data class Position(val time: Long, val id: Long) : Comparable<Position> {
-        override fun compareTo(other: Position) = compareValuesBy(this, other, { it.time }, { it.id })
-        override fun toString() = "$time:$id"
-
-        companion object {
-            fun parse(text: String): Position? {
-                val time = text.substringBefore(':', "").toLongOrNull() ?: return null
-                return Position(time, text.substringAfter(':').toLongOrNull() ?: return null)
-            }
-        }
-    }
-
-    private val StoredText.position get() = Position(time, id)
+    private val StoredText.position get() = TimePosition(time, id)
 
     private companion object {
         /** Sending one text changes the list several times in a row. */
