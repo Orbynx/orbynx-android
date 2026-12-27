@@ -1,5 +1,7 @@
 package com.orbynx.orbynx_android.background
 
+import com.orbynx.orbynx_android.calls.PhoneCalls
+import com.orbynx.orbynx_android.communication.callStateMessage
 import com.orbynx.orbynx_android.communication.controlStateMessage
 import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.control.StayUnlocked
@@ -103,6 +105,22 @@ class TextService(private val sessions: MacSessions, private val texts: PhoneTex
             list = { withContext(Dispatchers.IO) { texts.answer(it) } },
             markRead = { withContext(Dispatchers.IO) { texts.markRead(it) } },
             send = { withContext(Dispatchers.IO) { texts.send(it) } },
+        )
+    }
+}
+
+/**
+ * Tells the connected Macs who calls this phone and what else goes on with its
+ * calls, lists the history, and does what their users want: answer, decline,
+ * end, call someone, and more.
+ */
+class CallService(private val sessions: MacSessions, private val calls: PhoneCalls) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch(Dispatchers.IO) { calls.run() }
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_CALLS to calls.states().map(::callStateMessage).flowOn(Dispatchers.IO))) }
+        sessions.answerCalls(
+            list = { withContext(Dispatchers.IO) { calls.list(it) } },
+            perform = { withContext(Dispatchers.Default) { calls.perform(it) } },
         )
     }
 }

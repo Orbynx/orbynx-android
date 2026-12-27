@@ -62,6 +62,7 @@ class ForegroundService : Service() {
         TransferService(app.sessions, app.files, ::stayAwake),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
+        CallService(app.sessions, app.calls),
         MirrorService(app.sessions, mirror, ::keepScreenOn),
         ControlService(app.sessions, app.control, mirror),
         UnlockedService(app.stayUnlocked, app.control),
