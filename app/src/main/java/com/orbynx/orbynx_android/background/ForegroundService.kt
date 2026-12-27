@@ -68,7 +68,7 @@ class ForegroundService : Service() {
         lastStartId = startId
         if (intent?.action == ACTION_STOP_MIRRORING) mirror.stop()
         try {
-            startForeground(NOTIFICATION_ID, notification(), types)
+            showNotification()
         } catch (_: ForegroundServiceStartNotAllowedException) {
             // The system restarted it, but doesn't allow it now. Opening the app starts it again.
             stopSelf(startId)
@@ -105,9 +105,22 @@ class ForegroundService : Service() {
         combine(app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher) { macs, connected, isSending, watcher ->
             connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher)
         }.distinctUntilChanged().collect {
-            status = it
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+            try {
+                showNotification { status = it }
+            } catch (_: SecurityException) {
+                // The recording ended just now, and its type isn't allowed any more. `recordsScreen` shows the new status.
+            }
         }
+
+    /**
+     * The only way to show it. `NotificationManager.notify` can overtake an
+     * earlier `startForeground`, and then the older text would stay.
+     */
+    @Synchronized
+    private fun showNotification(change: () -> Unit = {}) {
+        change()
+        startForeground(NOTIFICATION_ID, notification(), types)
+    }
 
     private fun notification(): Notification {
         // Low: no sound, and nothing in the status bar's way.
@@ -150,9 +163,10 @@ class ForegroundService : Service() {
     }
 
     private fun recordsScreen(isRecording: Boolean) {
-        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            if (isRecording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
-        startForeground(NOTIFICATION_ID, notification(), types)
+        showNotification {
+            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                if (isRecording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        }
     }
 
     /** The screen can turn off, but the processor goes on. */
