@@ -23,6 +23,8 @@ import com.orbynx.protocol.FileStart
 import com.orbynx.protocol.ImageRequest
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.MirrorVideoKt
+import com.orbynx.protocol.PressKey
+import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.NotificationSync
@@ -73,6 +75,7 @@ import com.orbynx.protocol.imageRequest
 import com.orbynx.protocol.markReadRequest
 import com.orbynx.protocol.mirrorFrameReceived
 import com.orbynx.protocol.mirrorVideo
+import com.orbynx.protocol.pressKey
 import com.orbynx.protocol.notificationImage
 import com.orbynx.protocol.notificationResult
 import com.orbynx.protocol.notificationSync
@@ -91,6 +94,8 @@ import com.orbynx.protocol.sendTextRequest
 import com.orbynx.protocol.sendTextResult
 import com.orbynx.protocol.startMirror
 import com.orbynx.protocol.stopMirror
+import com.orbynx.protocol.touchScreen
+import com.orbynx.protocol.typeText
 import com.orbynx.protocol.snoozeNotification
 import com.orbynx.protocol.subscribe
 import com.orbynx.protocol.textList
@@ -440,3 +445,29 @@ fun mirrorVideo(request: Int, width: Int, height: Int, parameters: ByteArray, co
             }
         }
     }
+
+fun touch(screen: Int, phase: TouchScreen.Phase, x: Int, y: Int, time: Long, width: Int = 864, height: Int = 1920): PeerMessage = peerMessage {
+    touchScreen = touchScreen {
+        id = screen
+        this.phase = phase
+        this.x = x
+        this.y = y
+        this.width = width
+        this.height = height
+        this.time = time
+    }
+}
+
+fun keyPressed(screen: Int, key: PressKey.Key): PeerMessage = peerMessage {
+    pressKey = pressKey {
+        id = screen
+        this.key = key
+    }
+}
+
+fun typed(screen: Int, text: String): PeerMessage = peerMessage {
+    typeText = typeText {
+        id = screen
+        this.text = text
+    }
+}

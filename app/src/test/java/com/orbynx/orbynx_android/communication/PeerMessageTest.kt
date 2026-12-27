@@ -13,11 +13,13 @@ import com.orbynx.protocol.PairReject
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhoneNotification
 import com.orbynx.protocol.PhotoAlbum
+import com.orbynx.protocol.PressKey
 import com.orbynx.protocol.ScreenTime
 import com.orbynx.protocol.ScreenTimeKt
 import com.orbynx.protocol.SendTextResult
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TextMessage
+import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.copy
 import com.orbynx.protocol.empty
 import com.orbynx.protocol.peerMessage
@@ -44,7 +46,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(54, all.size)
+        assertEquals(58, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -65,7 +67,7 @@ class PeerMessageTest {
     @Test fun refusesMalformedMessages() {
         val malformed = listOf(
             "", // empty
-            "7a00", "820400", // fields 15 and 64, which don't exist
+            "7a00", "a20600", // fields 15 and 100, which don't exist
             "0a", "0a05", "0a0208", // cut off
             "820103" + "0a01ff", // a name that is not UTF-8
             // Messages of an older app: a type byte and JSON, or a type byte and bytes.
@@ -330,6 +332,15 @@ class PeerMessageTest {
             "mirror_ended_busy" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_BUSY),
             "mirror_ended_stopped" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_STOPPED),
             "mirror_ended_failed" to mirrorEndedMessage(6, MirrorEnded.Reason.REASON_FAILED),
+            "control_state" to controlStateMessage(true),
+            "control_state_no_access" to controlStateMessage(false),
+            "touch_screen_down" to touch(6, TouchScreen.Phase.PHASE_DOWN, 400, 1000, 81_234_567),
+            "touch_screen_move" to touch(6, TouchScreen.Phase.PHASE_MOVE, 863, 0, 81_234_583),
+            "touch_screen_up" to touch(6, TouchScreen.Phase.PHASE_UP, 0, 0, 81_234_600),
+            "press_key_back" to keyPressed(6, PressKey.Key.KEY_BACK),
+            "press_key_power_menu" to keyPressed(6, PressKey.Key.KEY_POWER_MENU),
+            "press_key_down" to keyPressed(6, PressKey.Key.KEY_DOWN),
+            "type_text" to typed(6, "Hé 👩‍💻\n"),
         )
     }
 }
