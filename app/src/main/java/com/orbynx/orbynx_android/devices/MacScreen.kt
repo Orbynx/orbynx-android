@@ -46,6 +46,8 @@ fun MacScreen(
     sharesContacts: Boolean,
     /** Whether the user allowed Macs to control this phone. */
     allowsControl: Boolean,
+    /** Whether the user wants this phone to stay unlocked while it charges. */
+    staysUnlocked: Boolean,
     /** Whether the user exempted Orbynx from the battery optimization. */
     runsWithScreenOff: Boolean,
     onAllowScreenTime: () -> Unit,
@@ -53,6 +55,7 @@ fun MacScreen(
     onAllowNotifications: () -> Unit,
     onAllowTexts: () -> Unit,
     onAllowControl: () -> Unit,
+    onStayUnlocked: (Boolean) -> Unit,
     onOpenBattery: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -125,6 +128,26 @@ fun MacScreen(
                 },
                 if (sharesTexts) "Allow Contacts" else "Allow Messages", onAllowTexts,
             )
+        }
+        InfoCard("While charging") {
+            val isOn = staysUnlocked && allowsControl
+            InfoRow("Lock", if (isOn) "Stays unlocked" else "Locks as usual")
+            Text(
+                "Mirroring ends when this phone locks, and it can't be unlocked from a Mac. Orbynx can keep its screen on while it charges. " +
+                    "The screen gets dark after 30 seconds without a touch, but not on your Mac.",
+                style = Theme.caption,
+                color = Theme.tertiaryInk,
+            )
+            Text(
+                if (allowsControl) "Anyone who can reach this phone can use it then. Turn this on only in a safe place." else "Allow Control first.",
+                style = Theme.caption,
+                color = Theme.secondaryInk,
+            )
+            if (isOn) {
+                SecondaryButton("Lock as Usual", { onStayUnlocked(false) }, Modifier.fillMaxWidth())
+            } else if (allowsControl) {
+                PrimaryButton("Keep Unlocked", { onStayUnlocked(true) }, Modifier.fillMaxWidth())
+            }
         }
         InfoCard("With the screen off") {
             InfoRow("Connection", if (runsWithScreenOff) "Stays on" else "May stop")

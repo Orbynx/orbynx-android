@@ -237,6 +237,7 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val sharesTexts by model.sharesTexts.collectAsStateWithLifecycle()
                                 val sharesContacts by model.sharesContacts.collectAsStateWithLifecycle()
                                 val allowsControl by model.allowsControl.collectAsStateWithLifecycle()
+                                val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
                                 val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
                                 // They may have changed in the system settings.
                                 LifecycleResumeEffect(Unit) {
@@ -246,12 +247,13 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val context = LocalContext.current
                                 MacScreen(
                                     mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
-                                    allowsControl, runsWithScreenOff,
+                                    allowsControl, staysUnlocked, runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
                                     onAllowNotifications = { context.openNotificationAccessSettings() },
                                     onAllowTexts = rememberTextAccess(onAnswer = model::checkAccess),
                                     onAllowControl = { context.openControlSettings() },
+                                    onStayUnlocked = model::stayUnlocked,
                                     onOpenBattery = { context.openBatterySettings() },
                                     onClose = model::openDevices,
                                 )

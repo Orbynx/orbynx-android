@@ -77,6 +77,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allowsControl: StateFlow<Boolean> =
         app.control.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.control.isAllowedNow)
 
+    /** Whether this phone's user wants it to stay unlocked while it charges. */
+    val staysUnlocked: StateFlow<Boolean> = app.stayUnlocked.isOn
+
+    fun stayUnlocked(on: Boolean) = app.stayUnlocked.turn(on)
+
     private val _runsWithScreenOff = MutableStateFlow(false)
     /** Whether this phone's user exempted Orbynx from the battery optimization. */
     val runsWithScreenOff: StateFlow<Boolean> = _runsWithScreenOff.asStateFlow()
