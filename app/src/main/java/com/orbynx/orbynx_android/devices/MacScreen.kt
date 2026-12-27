@@ -91,6 +91,7 @@ fun MacScreen(
                 color = Theme.tertiaryInk,
             )
             InfoRow("Battery", "Level and charging")
+            InfoRow("Screen", "Live, only after you allow it here, each time")
             SharedWithAccess(
                 "Screen time", sharesScreenTime, "The last 7 days, by app",
                 "To share it, turn on Usage access for Orbynx in the system settings.", "Allow Screen Time", onAllowScreenTime,

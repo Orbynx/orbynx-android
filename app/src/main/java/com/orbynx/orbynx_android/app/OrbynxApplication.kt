@@ -24,6 +24,7 @@ import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.messages.SavedReadMarks
 import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.messages.TextSender
+import com.orbynx.orbynx_android.mirroring.MirrorConsent
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.pairing.PairingService
@@ -71,7 +72,9 @@ class OrbynxApplication : Application() {
     val storedTexts by lazy { SystemTexts(this) }
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
-    /** What Macs can subscribe to, by topic, except for the notifications and texts. */
+    val mirrorConsent by lazy { MirrorConsent(this) }
+
+    /** What Macs can subscribe to, by topic, except for what has a background service of its own. */
     val reports by lazy {
         mapOf(
             Subscribe.Topic.TOPIC_BATTERY to batteryStatus().map { peerMessage { battery = it } },

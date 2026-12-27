@@ -39,8 +39,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Linked Macs show this phone's screen. Android asks the user each time. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Held only while a file is sent. Otherwise the phone would fall asleep in the middle of it. -->
+    <!-- Held only while a file is sent or the screen is shown. Otherwise the phone would fall asleep in the middle of it. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- To name the apps in the screen time, and to leave out the home screen. -->
@@ -79,7 +81,14 @@
         <service
             android:name=".background.ForegroundService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|mediaProjection" />
+        <!-- Only opens Android's question whether a Mac may see the screen. Its own task, so that the app below stays in front. -->
+        <activity
+            android:name=".mirroring.MirrorConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!--
             Reads and uses the notifications of other apps. The system starts it
             once the user turned on Notification access, and only the system can.

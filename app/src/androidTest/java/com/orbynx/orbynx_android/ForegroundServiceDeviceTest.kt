@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.UiAutomation
+import android.content.Intent
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -25,6 +27,10 @@ import com.orbynx.orbynx_android.communication.fileEnded
 import com.orbynx.orbynx_android.communication.fileListFailure
 import com.orbynx.orbynx_android.communication.fileListRequest
 import com.orbynx.orbynx_android.communication.imageRequest
+import com.orbynx.orbynx_android.communication.mirrorEndedMessage
+import com.orbynx.orbynx_android.communication.mirrorFrameReceived
+import com.orbynx.orbynx_android.communication.mirrorStarted
+import com.orbynx.orbynx_android.communication.mirrorStopped
 import com.orbynx.orbynx_android.communication.pageRequest
 import com.orbynx.orbynx_android.communication.pressNotification
 import com.orbynx.orbynx_android.communication.subscribed
@@ -35,6 +41,9 @@ import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.MirrorEnded
+import com.orbynx.protocol.MirrorVideo
+import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhoneNotification
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.peerMessage
@@ -150,8 +159,70 @@ class ForegroundServiceDeviceTest {
         channel.send(subscribed())
     }
 
-    private fun holdsWakeLock() = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("dumpsys power"))
-        .use { it.readBytes().decodeToString() }.lineSequence().any { "PARTIAL_WAKE_LOCK" in it && "orbynx:transfer" in it && "ACQ=" in it }
+    /** With the app closed: the real recording of the screen, after a tap on the notification. */
+    private suspend fun showScreen(channel: SecureChannel) {
+        // Android remembers the answer, so its question opens and closes by itself.
+        shell("appops set ${app.packageName} PROJECT_MEDIA allow")
+        channel.send(subscribed(Subscribe.Topic.TOPIC_MIRRORING))
+        assertTrue(channel.receive(5_000).hasMirrorReady())
+        var isNewVideo = true
+        suspend fun start(id: Int): MirrorVideo {
+            channel.send(mirrorStarted(id))
+            waitUntil { "Show this screen on Test Mac?" in notificationTitles() }
+            app.getSystemService(NotificationManager::class.java).activeNotifications
+                .single { it.notification.extras.getString(Notification.EXTRA_TITLE) == "Show this screen on Test Mac?" }
+                .notification.contentIntent.send()
+            isNewVideo = true
+            return channel.receive(10_000).mirrorVideo
+        }
+        // Answers like the Mac, until there is a new video or the end.
+        suspend fun watch(needsKey: Boolean = false, isEnough: (Int) -> Boolean = { false }): PeerMessage? {
+            var frames = 0
+            while (true) {
+                val message = channel.receive(20_000)
+                if (message.hasMirrorVideo()) isNewVideo = true
+                if (!message.hasMirrorFrame()) return message
+                val frame = message.mirrorFrame
+                if (isNewVideo) assertTrue("a video starts with a key frame", frame.key)
+                isNewVideo = false
+                if (frame.more) continue
+                frames += 1
+                channel.send(mirrorFrameReceived(frame.id, frame.number, needsKey))
+                if (isEnough(frames)) return null
+            }
+        }
+
+        val upright = start(1)
+        assertTrue("$upright", upright.height > upright.width && upright.height <= 1_920 && upright.parameters.size() > 8)
+        watch { it == 1 }
+        waitUntil { "Showing this screen on Test Mac" in notificationTitles() && holdsWakeLock("SCREEN_DIM_WAKE_LOCK", "orbynx:mirroring") }
+        // The home screen stays upright, whatever the rotation is.
+        shell("am start -W -a android.settings.SETTINGS")
+        instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
+        val turned = checkNotNull(watch()).mirrorVideo
+        assertEquals(upright.width to upright.height, turned.height to turned.width)
+        // Also while nothing moves.
+        assertTrue(checkNotNull(watch(needsKey = true)).hasMirrorVideo())
+        watch { it == 1 }
+
+        app.startService(Intent(app, ForegroundService::class.java).setAction("com.orbynx.orbynx_android.STOP_MIRRORING"))
+        assertEquals(mirrorEndedMessage(1, MirrorEnded.Reason.REASON_STOPPED), watch())
+        waitUntil { "Connected to Test Mac" in notificationTitles() && !holdsWakeLock("SCREEN_DIM_WAKE_LOCK", "orbynx:mirroring") }
+
+        // Now the Mac ends it.
+        assertEquals(2, start(2).id)
+        channel.send(mirrorStopped(2))
+        channel.send(PING)
+        while (channel.receive(5_000) != PONG) { }
+        waitUntil { "Connected to Test Mac" in notificationTitles() }
+        channel.send(subscribed())
+    }
+
+    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+        .use { it.readBytes().decodeToString() }
+
+    private fun holdsWakeLock(level: String = "PARTIAL_WAKE_LOCK", name: String = "orbynx:transfer") =
+        shell("dumpsys power").lineSequence().any { level in it && name in it && "ACQ=" in it }
 
     @Test fun aMacStaysConnectedWithoutTheAppOnScreen() = runBlocking(Dispatchers.IO) {
         assumeTrue("a Mac is linked", app.devices.devices.first().isEmpty())
@@ -162,7 +233,7 @@ class ForegroundServiceDeviceTest {
         val macKey = DeviceIdentity.generate()
         val couldReadNotifications = PhoneNotificationListener.isAllowed(app)
         try {
-            withTimeout(60_000) {
+            withTimeout(120_000) {
                 app.devices.trust(mac, macKey.publicKey)
                 ForegroundService.start(app)
                 waitUntil { foregroundServices() == setOf(".background.ForegroundService") }
@@ -183,6 +254,7 @@ class ForegroundServiceDeviceTest {
                 else assertEquals(fileListFailure(7, FileListFailure.Reason.REASON_NO_ACCESS), answer.filesFailed)
                 download(channel)
                 useNotifications(channel)
+                showScreen(channel)
                 waitUntil { notificationTitles() == listOf("Connected to Test Mac") }
 
                 app.sessions.unlink(mac.id)
@@ -196,6 +268,11 @@ class ForegroundServiceDeviceTest {
             }
         } finally {
             FakeChat.allowListener(app, couldReadNotifications)
+            shell("appops set ${app.packageName} PROJECT_MEDIA default")
+            // Without this, the screen would stay turned.
+            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            shell("input keyevent KEYCODE_HOME")
             app.devices.revoke(mac.id)
         }
     }

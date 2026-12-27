@@ -10,10 +10,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.os.PowerManager
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.OrbynxApplication
+import com.orbynx.orbynx_android.mirroring.PhoneMirror
+import com.orbynx.orbynx_android.mirroring.ScreenCapture
+import com.orbynx.orbynx_android.mirroring.ScreenSource
+import com.orbynx.orbynx_android.mirroring.ScreenUnavailable
+import com.orbynx.protocol.MirrorEnded
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
@@ -29,7 +36,11 @@ import kotlinx.coroutines.launch
  *
  * - It runs while a Mac is linked, and stops by itself after the last one was
  *   removed.
- * - Its notification says whether a Mac is connected.
+ * - Its notification says whether a Mac is connected, and whether one sees the
+ *   screen.
+ * - It has the type `mediaProjection` only while the screen is recorded:
+ *   Android allows that only after the user said yes, and wants it before the
+ *   recording starts.
  */
 class ForegroundService : Service() {
     private val app get() = application as OrbynxApplication
@@ -38,6 +49,8 @@ class ForegroundService : Service() {
     private var work: Job? = null
     private var lastStartId = 0
     private var status = connectionStatus(emptyList())
+    private val mirror = PhoneMirror(::openScreen)
+    @Volatile private var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
 
     /** Called each time the work starts. */
     private fun createServices() = listOf(
@@ -48,12 +61,14 @@ class ForegroundService : Service() {
         TransferService(app.sessions, app.files, ::stayAwake),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
+        MirrorService(app.sessions, mirror, ::keepScreenOn),
     )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        if (intent?.action == ACTION_STOP_MIRRORING) mirror.stop()
         try {
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            startForeground(NOTIFICATION_ID, notification(), types)
         } catch (_: ForegroundServiceStartNotAllowedException) {
             // The system restarted it, but doesn't allow it now. Opening the app starts it again.
             stopSelf(startId)
@@ -87,8 +102,8 @@ class ForegroundService : Service() {
     }
 
     private suspend fun followStatus() =
-        combine(app.devices.devices, app.sessions.connected, app.sessions.isSending) { macs, connected, isSending ->
-            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending)
+        combine(app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher) { macs, connected, isSending, watcher ->
+            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher)
         }.distinctUntilChanged().collect {
             status = it
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
@@ -102,7 +117,7 @@ class ForegroundService : Service() {
         val openApp = PendingIntent.getActivity(
             this, 0, packageManager.getLaunchIntentForPackage(packageName), PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(status.title)
             .setContentText(status.text)
@@ -110,13 +125,46 @@ class ForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .build()
+        if (mirror.watcher.value != null) {
+            val stop = PendingIntent.getService(
+                this, 0, Intent(this, ForegroundService::class.java).setAction(ACTION_STOP_MIRRORING), PendingIntent.FLAG_IMMUTABLE,
+            )
+            notification.addAction(Notification.Action.Builder(null as Icon?, "Stop Mirroring", stop).build())
+        }
+        return notification.build()
+    }
+
+    /** Asks the user, then starts to record. */
+    private suspend fun openScreen(mac: String): ScreenSource {
+        val consent = app.mirrorConsent.ask(mac)
+        return try {
+            recordsScreen(true)
+            val projection = getSystemService(MediaProjectionManager::class.java)
+                .getMediaProjection(consent.resultCode, checkNotNull(consent.data))
+            ScreenCapture(this, checkNotNull(projection)) { recordsScreen(false) }
+        } catch (e: RuntimeException) {
+            // Android doesn't let the service record after all.
+            recordsScreen(false)
+            throw ScreenUnavailable(MirrorEnded.Reason.REASON_FAILED, e)
+        }
+    }
+
+    private fun recordsScreen(isRecording: Boolean) {
+        types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            if (isRecording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        startForeground(NOTIFICATION_ID, notification(), types)
     }
 
     /** The screen can turn off, but the processor goes on. */
-    @SuppressLint("WakelockTimeout") // A large file takes as long as it takes. A Mac that is gone ends the transfer.
-    private suspend fun stayAwake() {
-        val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orbynx:transfer")
+    private suspend fun stayAwake() = hold(PowerManager.PARTIAL_WAKE_LOCK, "orbynx:transfer")
+
+    /** The screen can get darker, but it stays on. */
+    @Suppress("DEPRECATION") // What replaces it needs a window.
+    private suspend fun keepScreenOn() = hold(PowerManager.SCREEN_DIM_WAKE_LOCK, "orbynx:mirroring")
+
+    @SuppressLint("WakelockTimeout") // It takes as long as it takes. A Mac that is gone ends it.
+    private suspend fun hold(level: Int, name: String) {
+        val lock = getSystemService(PowerManager::class.java).newWakeLock(level, name)
         lock.acquire()
         try {
             awaitCancellation()
@@ -135,6 +183,7 @@ class ForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
+        private const val ACTION_STOP_MIRRORING = "com.orbynx.orbynx_android.STOP_MIRRORING"
 
         /**
          * Starts it. If it runs already, it goes on and only shows its
@@ -154,9 +203,11 @@ class ForegroundService : Service() {
 /** What the notification says. */
 internal data class ConnectionStatus(val title: String, val text: String)
 
-internal fun connectionStatus(connectedMacs: List<String>, isSending: Boolean = false) = when (connectedMacs.size) {
-    0 -> ConnectionStatus("Not connected", "This phone connects when Orbynx is open on your Mac.")
-    1 -> ConnectionStatus(
+/** @param watcher the Mac that sees the screen. */
+internal fun connectionStatus(connectedMacs: List<String>, isSending: Boolean = false, watcher: String? = null) = when {
+    watcher != null -> ConnectionStatus("Showing this screen on $watcher", "Everything you see here is visible there.")
+    connectedMacs.isEmpty() -> ConnectionStatus("Not connected", "This phone connects when Orbynx is open on your Mac.")
+    connectedMacs.size == 1 -> ConnectionStatus(
         "Connected to ${connectedMacs.single()}", if (isSending) "Sending files…" else "Directly over your local network.",
     )
     else -> ConnectionStatus(

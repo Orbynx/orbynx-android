@@ -4,16 +4,19 @@ import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.messages.PhoneTexts
+import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.SecurityError
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.Subscribe
+import com.orbynx.protocol.empty
 import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -111,5 +114,25 @@ class TransferService(
         // Only during a transfer: a phone that never sleeps is soon empty.
         launch { sessions.isSending.collectLatest { if (it) stayAwake() } }
         sessions.sendFiles(files::read)
+    }
+}
+
+/**
+ * Shows this phone's screen on a connected Mac that asks for it, once the
+ * phone's user allowed it.
+ */
+class MirrorService(
+    private val sessions: MacSessions,
+    private val mirror: PhoneMirror,
+    /** Keeps the screen on until cancelled. */
+    private val keepScreenOn: suspend () -> Unit,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        // Tells Macs that this version can do it. An older one would end the session when it is asked.
+        val ready = flowOf(peerMessage { mirrorReady = empty { } })
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_MIRRORING to ready)) }
+        // Nobody touches the phone meanwhile. When its screen turns off, it locks, and Android ends the recording.
+        launch { mirror.watcher.map { it != null }.collectLatest { if (it) keepScreenOn() } }
+        withContext(Dispatchers.Default) { sessions.answerMirroring(mirror::show) }
     }
 }
