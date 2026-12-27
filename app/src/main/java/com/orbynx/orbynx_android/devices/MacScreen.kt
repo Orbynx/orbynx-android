@@ -44,6 +44,10 @@ fun MacScreen(
     sharesTexts: Boolean,
     /** The same for the contacts, for the names. */
     sharesContacts: Boolean,
+    /** Whether the user allowed to list, make and handle calls. */
+    sharesCalls: Boolean,
+    /** Whether the system lets Orbynx mute calls and choose their microphone. */
+    managesCallAudio: Boolean,
     /** Whether the user allowed Macs to control this phone. */
     allowsControl: Boolean,
     /** Whether the user wants this phone to stay unlocked while it charges. */
@@ -54,6 +58,7 @@ fun MacScreen(
     onAllowFiles: () -> Unit,
     onAllowNotifications: () -> Unit,
     onAllowTexts: () -> Unit,
+    onAllowCalls: () -> Unit,
     onAllowControl: () -> Unit,
     onStayUnlocked: (Boolean) -> Unit,
     onOpenBattery: () -> Unit,
@@ -128,6 +133,23 @@ fun MacScreen(
                 },
                 if (sharesTexts) "Allow Contacts" else "Allow Messages", onAllowTexts,
             )
+            SharedWithAccess(
+                "Calls", sharesCalls, "Who calls, the history and contacts, to answer, decline and call",
+                "To handle this phone's calls on your Macs, allow Phone, Call logs and Contacts for Orbynx. You still talk through this phone " +
+                    "or its headset. If Android blocks it, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
+                "Allow Calls", onAllowCalls,
+            )
+            if (sharesCalls) {
+                InfoRow("Call audio", if (managesCallAudio) "Mute, and choose the microphone or headset" else "Not allowed yet")
+                if (!managesCallAudio) {
+                    Text(
+                        "Android has no switch for it. Your Mac can allow it once: connect this phone for debugging, " +
+                            "and run scripts/install.sh --call-audio there.",
+                        style = Theme.caption,
+                        color = Theme.tertiaryInk,
+                    )
+                }
+            }
         }
         InfoCard("While charging") {
             val isOn = staysUnlocked && allowsControl

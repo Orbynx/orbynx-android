@@ -53,6 +53,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.background.ForegroundService
+import com.orbynx.orbynx_android.calls.SystemCallLog
 import com.orbynx.orbynx_android.devices.DevicesScreen
 import com.orbynx.orbynx_android.devices.MacScreen
 import com.orbynx.orbynx_android.messages.SystemTexts
@@ -169,11 +170,11 @@ private fun AskForNotifications() {
 }
 
 /**
- * Asks for the texts and contacts. If the system doesn't ask any more, or has
+ * Asks for permissions, such as those for the texts and contacts. If the system doesn't ask any more, or has
  * nothing left to ask, it opens the app info instead.
  */
 @Composable
-private fun rememberTextAccess(onAnswer: () -> Unit): () -> Unit {
+private fun rememberAccess(permissions: Array<String>, onAnswer: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val request = rememberLauncherForActivityResult(RequestMultiplePermissions()) { answers ->
@@ -183,8 +184,8 @@ private fun rememberTextAccess(onAnswer: () -> Unit): () -> Unit {
         onAnswer()
     }
     return {
-        val isAllowed = SystemTexts.PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
-        if (isAllowed) context.openAppInfo() else request.launch(SystemTexts.PERMISSIONS)
+        val isAllowed = permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (isAllowed) context.openAppInfo() else request.launch(permissions)
     }
 }
 
@@ -236,6 +237,8 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val sharesNotifications by model.sharesNotifications.collectAsStateWithLifecycle()
                                 val sharesTexts by model.sharesTexts.collectAsStateWithLifecycle()
                                 val sharesContacts by model.sharesContacts.collectAsStateWithLifecycle()
+                                val sharesCalls by model.sharesCalls.collectAsStateWithLifecycle()
+                                val managesCallAudio by model.managesCallAudio.collectAsStateWithLifecycle()
                                 val allowsControl by model.allowsControl.collectAsStateWithLifecycle()
                                 val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
                                 val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
@@ -247,11 +250,12 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val context = LocalContext.current
                                 MacScreen(
                                     mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
-                                    allowsControl, staysUnlocked, runsWithScreenOff,
+                                    sharesCalls, managesCallAudio, allowsControl, staysUnlocked, runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
                                     onAllowNotifications = { context.openNotificationAccessSettings() },
-                                    onAllowTexts = rememberTextAccess(onAnswer = model::checkAccess),
+                                    onAllowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess),
+                                    onAllowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess),
                                     onAllowControl = { context.openControlSettings() },
                                     onStayUnlocked = model::stayUnlocked,
                                     onOpenBattery = { context.openBatterySettings() },

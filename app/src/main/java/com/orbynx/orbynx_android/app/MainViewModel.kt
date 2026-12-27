@@ -73,6 +73,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Whether this phone's user allowed Orbynx to read the contacts. */
     val sharesContacts: StateFlow<Boolean> = _sharesContacts.asStateFlow()
 
+    private val _sharesCalls = MutableStateFlow(false)
+    /** Whether this phone's user allowed Orbynx to list, make and handle calls. */
+    val sharesCalls: StateFlow<Boolean> = _sharesCalls.asStateFlow()
+
+    private val _managesCallAudio = MutableStateFlow(false)
+    /** Whether the system lets Orbynx mute calls and choose their microphone. */
+    val managesCallAudio: StateFlow<Boolean> = _managesCallAudio.asStateFlow()
+
     /** Whether this phone's user allowed Macs to control it. The system tells about a change. */
     val allowsControl: StateFlow<Boolean> =
         app.control.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.control.isAllowedNow)
@@ -110,6 +118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sharesNotifications.value = PhoneNotificationListener.isAllowed(app)
         _sharesTexts.value = app.texts.checkAccess()
         _sharesContacts.value = app.storedTexts.sharesContacts()
+        _sharesCalls.value = app.calls.checkAccess()
+        _managesCallAudio.value = app.systemCalls.canManageCalls()
         _runsWithScreenOff.value = app.runsWithScreenOff()
     }
 
