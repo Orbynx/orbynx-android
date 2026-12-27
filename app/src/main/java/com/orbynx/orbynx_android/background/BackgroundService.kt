@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.background
 
 import com.orbynx.orbynx_android.calls.PhoneCalls
+import com.orbynx.orbynx_android.clipboard.PhoneClipboard
 import com.orbynx.orbynx_android.communication.callStateMessage
 import com.orbynx.orbynx_android.communication.controlStateMessage
 import com.orbynx.orbynx_android.control.PhoneControl
@@ -122,6 +123,14 @@ class CallService(private val sessions: MacSessions, private val calls: PhoneCal
             list = { withContext(Dispatchers.IO) { calls.list(it) } },
             perform = { withContext(Dispatchers.Default) { calls.perform(it) } },
         )
+    }
+}
+
+/** Sends the text that is copied on this phone to the connected Macs that subscribed to it. */
+class ClipboardService(private val sessions: MacSessions, private val clipboard: PhoneClipboard) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch(Dispatchers.Default) { clipboard.run() }
+        sessions.publish(mapOf(Subscribe.Topic.TOPIC_CLIPBOARD to clipboard.updates()))
     }
 }
 

@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         // They go on when the app is closed, but only an app on screen may start them.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.lookAtClipboard()
                 model.isLinked.collect { if (it) ForegroundService.start(this@MainActivity) }
             }
         }
@@ -132,7 +133,7 @@ private fun Context.openNotificationAccessSettings() = openSettings(
 )
 
 /** Orbynx's own page there has no public address. */
-private fun Context.openControlSettings() = openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), Settings.ACTION_SETTINGS)
+private fun Context.openAccessibilitySettings() = openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), Settings.ACTION_SETTINGS)
 
 /** Orbynx's app info. Its battery page has no public address of its own. */
 private fun Context.openBatterySettings() =
@@ -240,6 +241,7 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val sharesCalls by model.sharesCalls.collectAsStateWithLifecycle()
                                 val managesCallAudio by model.managesCallAudio.collectAsStateWithLifecycle()
                                 val allowsControl by model.allowsControl.collectAsStateWithLifecycle()
+                                val sharesClipboard by model.sharesClipboard.collectAsStateWithLifecycle()
                                 val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
                                 val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
                                 // They may have changed in the system settings.
@@ -250,13 +252,14 @@ private fun OrbynxApp(model: MainViewModel) {
                                 val context = LocalContext.current
                                 MacScreen(
                                     mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
-                                    sharesCalls, managesCallAudio, allowsControl, staysUnlocked, runsWithScreenOff,
+                                    sharesCalls, managesCallAudio, sharesClipboard, allowsControl, staysUnlocked, runsWithScreenOff,
                                     onAllowScreenTime = { context.openUsageAccessSettings() },
                                     onAllowFiles = { context.openFileAccessSettings() },
                                     onAllowNotifications = { context.openNotificationAccessSettings() },
                                     onAllowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess),
                                     onAllowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess),
-                                    onAllowControl = { context.openControlSettings() },
+                                    onAllowClipboard = { context.openAccessibilitySettings() },
+                                    onAllowControl = { context.openAccessibilitySettings() },
                                     onStayUnlocked = model::stayUnlocked,
                                     onOpenBattery = { context.openBatterySettings() },
                                     onClose = model::openDevices,

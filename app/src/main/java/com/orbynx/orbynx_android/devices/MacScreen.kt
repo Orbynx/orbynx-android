@@ -48,6 +48,8 @@ fun MacScreen(
     sharesCalls: Boolean,
     /** Whether the system lets Orbynx mute calls and choose their microphone. */
     managesCallAudio: Boolean,
+    /** Whether the user allowed to share what is copied. */
+    sharesClipboard: Boolean,
     /** Whether the user allowed Macs to control this phone. */
     allowsControl: Boolean,
     /** Whether the user wants this phone to stay unlocked while it charges. */
@@ -59,6 +61,7 @@ fun MacScreen(
     onAllowNotifications: () -> Unit,
     onAllowTexts: () -> Unit,
     onAllowCalls: () -> Unit,
+    onAllowClipboard: () -> Unit,
     onAllowControl: () -> Unit,
     onStayUnlocked: (Boolean) -> Unit,
     onOpenBattery: () -> Unit,
@@ -108,6 +111,13 @@ fun MacScreen(
                 "To use this phone from your Macs while they show its screen, turn on Orbynx in the accessibility settings, under Downloaded apps. " +
                     "If the switch is blocked, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
                 "Allow Control", onAllowControl,
+            )
+            SharedWithAccess(
+                "Clipboard", sharesClipboard, "Text and links that you copy, to paste them on your Macs",
+                "To paste on your Macs what you copy here, turn on Orbynx Clipboard in the accessibility settings, under Downloaded apps. " +
+                    "Android may say that Orbynx pasted from your clipboard: that is this. Passwords that an app marks as sensitive are left out. " +
+                    "If the switch is blocked, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.",
+                "Allow Clipboard", onAllowClipboard,
             )
             SharedWithAccess(
                 "Screen time", sharesScreenTime, "The last 7 days, by app",

@@ -85,6 +85,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allowsControl: StateFlow<Boolean> =
         app.control.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.control.isAllowedNow)
 
+    /** Whether this phone's user allowed to share what is copied. The system tells about a change. */
+    val sharesClipboard: StateFlow<Boolean> =
+        app.clipboard.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.clipboard.isAllowedNow)
+
+    /** Orbynx was opened. If it missed something that was copied, this finds it. */
+    fun lookAtClipboard() = app.clipboard.look()
+
     /** Whether this phone's user wants it to stay unlocked while it charges. */
     val staysUnlocked: StateFlow<Boolean> = app.stayUnlocked.isOn
 

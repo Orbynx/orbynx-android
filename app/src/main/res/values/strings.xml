@@ -2,4 +2,7 @@
     <string name="app_name">Orbynx</string>
     <string name="control_summary">Lets your linked Mac control this phone</string>
     <string name="control_description">While your linked Mac shows this screen, it can touch, type and press buttons on this phone. You allow each time that a Mac shows the screen. Orbynx cannot read the screen with this, and does nothing by itself. If you turn it on in Orbynx, it also keeps this phone unlocked while it charges.</string>
+    <string name="clipboard_label">Orbynx Clipboard</string>
+    <string name="clipboard_summary">Sends the text you copy here to your linked Mac</string>
+    <string name="clipboard_description">When you copy text on this phone, you can paste it on your linked Mac. To notice that you copied something, Orbynx is told what you tap, which short messages appear, and when a window opens or closes. It only checks for words like Copy and for closed dialogs, and never keeps or sends any of it. It cannot read the screen. Passwords that an app marks as sensitive stay on this phone.</string>
 </resources>

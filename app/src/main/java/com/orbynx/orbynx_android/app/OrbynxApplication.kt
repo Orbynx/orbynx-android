@@ -13,6 +13,7 @@ import androidx.room.Room
 import com.orbynx.orbynx_android.calls.PhoneCalls
 import com.orbynx.orbynx_android.calls.SystemCallLog
 import com.orbynx.orbynx_android.calls.SystemCalls
+import com.orbynx.orbynx_android.clipboard.PhoneClipboard
 import com.orbynx.orbynx_android.communication.SecureChannel
 import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.control.SavedStayUnlocked
@@ -88,6 +89,7 @@ class OrbynxApplication : Application() {
         val isPluggedIn = batteryStatus().map { it.source != BatteryStatus.Source.SOURCE_UNSPECIFIED }
         StayUnlocked(SavedStayUnlocked(this), isPluggedIn, isUnlocked())
     }
+    val clipboard by lazy { PhoneClipboard(isUnlocked()) }
     val mirrorConsent by lazy { MirrorConsent(this, control::isAllowedNow) }
 
     /** What Macs can subscribe to, by topic, except for what has a background service of its own. */
