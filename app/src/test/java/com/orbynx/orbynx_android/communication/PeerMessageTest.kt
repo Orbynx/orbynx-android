@@ -55,7 +55,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(65, all.size)
+        assertEquals(67, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -103,6 +103,7 @@ class PeerMessageTest {
         // The Mac counts its requests from 1.
         assertFits(peerMessage { fileData = fileData(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
         assertFits(peerMessage { thumbnail = thumbnail(Int.MAX_VALUE, ByteArray(MAX_CONTENT_BYTES)) })
+        assertFits(clipboardTextMessage(Long.MAX_VALUE, "a".repeat(ClipboardLimits.MAX_BYTES), Long.MAX_VALUE))
     }
 
     @Test fun aLargeFrameOfTheScreenComesInParts() {
@@ -409,6 +410,10 @@ class PeerMessageTest {
             "call_result_no_access" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_NO_ACCESS) },
             "call_result_gone" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_GONE) },
             "call_result_failed" to peerMessage { callResult = callResult(7, CallResult.Failure.FAILURE_FAILED) },
+            "clipboard_state" to clipboardStateMessage(true),
+            "clipboard_state_no_access" to clipboardStateMessage(false),
+            "clipboard_text" to clipboardTextMessage(1_798_100_000_123, "Hé 👩‍💻\n\thttps://example.com/?q=1&b=ü", 2),
+            "clipboard_text_too_long" to clipboardTextMessage(1_798_100_000_456, "a".repeat(ClipboardLimits.MAX_BYTES + 1), -1),
         )
     }
 }
