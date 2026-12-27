@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Orbynx</string>
+    <string name="control_summary">Lets your linked Mac control this phone</string>
+    <string name="control_description">While your linked Mac shows this screen, it can touch, type and press buttons on this phone. You allow each time that a Mac shows the screen. Orbynx cannot read the screen with this, and does nothing by itself.</string>
 </resources>

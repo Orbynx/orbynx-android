@@ -11,6 +11,7 @@ import android.service.notification.NotificationListenerService
 import android.webkit.MimeTypeMap
 import androidx.room.Room
 import com.orbynx.orbynx_android.communication.SecureChannel
+import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.devices.ThisPhone
 import com.orbynx.orbynx_android.devices.monitoring.PhoneScreenTime
 import com.orbynx.orbynx_android.devices.monitoring.batteryStatus
@@ -72,6 +73,7 @@ class OrbynxApplication : Application() {
     val storedTexts by lazy { SystemTexts(this) }
     val texts by lazy { PhoneTexts(storedTexts, SavedReadMarks(this), TextSender(this)::send) }
 
+    val control = PhoneControl()
     val mirrorConsent by lazy { MirrorConsent(this) }
 
     /** What Macs can subscribe to, by topic, except for what has a background service of its own. */

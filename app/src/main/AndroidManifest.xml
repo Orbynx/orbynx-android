@@ -44,6 +44,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Held only while a file is sent or the screen is shown. Otherwise the phone would fall asleep in the middle of it. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The power button on a Mac turns the screen on again. -->
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
 
     <!-- To name the apps in the screen time, and to leave out the home screen. -->
     <queries>
@@ -101,6 +103,22 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+        <!--
+            Touches and types for a Mac that shows the screen. The system starts it
+            once the user turned it on in the accessibility settings, and only the system can.
+        -->
+        <service
+            android:name=".control.PhoneControlService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/control_service" />
         </service>
     </application>
 
