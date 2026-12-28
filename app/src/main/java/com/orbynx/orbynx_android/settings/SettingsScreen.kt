@@ -1,0 +1,273 @@
+package com.orbynx.orbynx_android.settings
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.orbynx.orbynx_android.BuildConfig
+import com.orbynx.orbynx_android.R
+import com.orbynx.orbynx_android.app.PhoneIdentity
+import com.orbynx.orbynx_android.shared.Group
+import com.orbynx.orbynx_android.shared.GroupRow
+import com.orbynx.orbynx_android.shared.IconTile
+import com.orbynx.orbynx_android.shared.Page
+import com.orbynx.orbynx_android.shared.PrimaryButton
+import com.orbynx.orbynx_android.shared.RowDivider
+import com.orbynx.orbynx_android.shared.SecondaryButton
+import com.orbynx.orbynx_android.shared.Theme
+
+/** What the settings can open. */
+class SettingsActions(
+    val allow: (SharedFeature) -> Unit,
+    val openAppInfo: () -> Unit,
+    val openBattery: () -> Unit,
+    val openOwnNotifications: () -> Unit,
+    val stayUnlocked: (Boolean) -> Unit,
+    val openThemes: () -> Unit,
+)
+
+/** What a sheet explains. */
+private enum class Topic { Notifications, Messages, Calls, Files, Clipboard, Control, ScreenTime, Mirroring, ScreenOff, Unlocked }
+
+private val SharedFeature.topic get() = Topic.valueOf(name)
+
+/** Everything that can be set or allowed on this phone, for all linked Macs. */
+@Composable
+fun SettingsScreen(
+    phoneName: String,
+    identity: PhoneIdentity,
+    access: PhoneAccess,
+    staysUnlocked: Boolean,
+    paletteName: String,
+    actions: SettingsActions,
+    onClose: () -> Unit,
+) {
+    var open by rememberSaveable { mutableStateOf<Topic?>(null) }
+
+    Page("Settings", onClose) {
+        Group("Shared with your Macs", footer = "Sent encrypted, directly to your linked Macs, also when Orbynx is closed on this phone.") {
+            for (feature in SharedFeature.entries) {
+                GroupRow(feature.icon, feature.title, detail = feature.summary, onClick = { open = feature.topic }) { OnOff(feature.isOn(access)) }
+                RowDivider()
+            }
+            GroupRow(R.drawable.ic_mirror, "Screen", detail = "Live, only after you allow it here", onClick = { open = Topic.Mirroring }) { State("Asks") }
+            RowDivider()
+            GroupRow(R.drawable.ic_battery, "Battery", detail = "Level and charging") { State("Always") }
+        }
+
+        Group("Connection") {
+            GroupRow(
+                R.drawable.ic_moon, "With the screen off",
+                detail = if (access.runsWithScreenOff) "It stays connected" else "Some phones pause it",
+                onClick = { open = Topic.ScreenOff },
+            ) { if (access.runsWithScreenOff) OnOff(true) else State("May stop", Theme.warning) }
+            RowDivider()
+            GroupRow(
+                R.drawable.ic_bell, "Status notification", detail = "Which Mac is connected",
+                onClick = actions.openOwnNotifications,
+            ) { OnOff(access.ownNotifications) }
+            RowDivider()
+            val isUnlocked = staysUnlocked && access.control
+            GroupRow(
+                R.drawable.ic_lock, "Stay unlocked while charging",
+                detail = if (access.control) "So that mirroring doesn't end" else "Allow Control first",
+                onClick = { if (isUnlocked) actions.stayUnlocked(false) else open = Topic.Unlocked },
+                showsArrow = false,
+            ) {
+                // The row does it, so that the whole line can be tapped.
+                Switch(
+                    isUnlocked, null, Modifier.semantics { contentDescription = if (isUnlocked) "On" else "Off" },
+                    enabled = access.control,
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = Theme.palette.primary, checkedThumbColor = Theme.onAccent, uncheckedTrackColor = Theme.subtleSurface,
+                        uncheckedBorderColor = Theme.hairline, uncheckedThumbColor = Theme.tertiaryInk, disabledUncheckedTrackColor = Theme.subtleSurface,
+                        disabledUncheckedBorderColor = Theme.hairline, disabledUncheckedThumbColor = Theme.hairline,
+                    ),
+                )
+            }
+        }
+
+        Group("Appearance") {
+            GroupRow(R.drawable.ic_palette, "Theme", detail = "The same ones are on your Mac", onClick = actions.openThemes) { State(paletteName) }
+        }
+
+        Group("This phone") {
+            GroupRow(R.drawable.ic_phone, phoneName, detail = "Android ${Build.VERSION.RELEASE}")
+            RowDivider()
+            when (identity) {
+                PhoneIdentity.Loading -> GroupRow(R.drawable.ic_key, "Fingerprint")
+                is PhoneIdentity.Ready -> SelectionContainer {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        IconTile(R.drawable.ic_key, size = 40.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Fingerprint", style = Theme.title, color = Theme.palette.ink)
+                            Text(identity.fingerprint.chunked(4).joinToString(" "), style = Theme.mono, color = Theme.secondaryInk)
+                            Text("Your Macs recognize this phone by its key, which never leaves it.", style = Theme.caption, color = Theme.tertiaryInk)
+                        }
+                    }
+                }
+                is PhoneIdentity.Unavailable ->
+                    GroupRow(R.drawable.ic_alert, "This phone's key can't be read", detail = identity.message, iconTint = Theme.danger)
+            }
+            RowDivider()
+            GroupRow(R.drawable.ic_settings, "Orbynx", detail = "Its page in Android's settings", onClick = actions.openAppInfo) {
+                State("Version ${BuildConfig.VERSION_NAME}")
+            }
+        }
+    }
+
+    open?.let { topic -> TopicSheet(topic, access, actions, onClose = { open = null }) }
+}
+
+@Composable
+private fun OnOff(isOn: Boolean) = State(if (isOn) "On" else "Off", if (isOn) Theme.success else null)
+
+/** @param color of a dot before the words. The words always say it too. */
+@Composable
+private fun State(text: String, color: Color? = null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (color != null) Box(Modifier.size(7.dp).background(color, CircleShape))
+        Text(text, style = Theme.caption, color = if (color != null) Theme.palette.ink else Theme.tertiaryInk, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActions, onClose: () -> Unit) {
+    // Android's settings are in front then, and the user comes back to the list.
+    fun leaving(action: () -> Unit): () -> Unit = {
+        onClose()
+        action()
+    }
+    val feature = SharedFeature.entries.firstOrNull { it.topic == topic }
+    Sheet(onClose) {
+        when {
+            feature != null -> {
+                val isOn = feature.isOn(access)
+                SheetTitle(feature.icon, feature.title) { OnOff(isOn) }
+                Text(feature.explanation(access), style = Theme.body, color = Theme.secondaryInk)
+                if (feature == SharedFeature.Calls && isOn) CallAudio(access.callAudio)
+                if (!isOn && feature.canBeRestricted) {
+                    Hint("If Android blocks it, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.")
+                }
+                if (isOn) {
+                    SecondaryButton(feature.buttonTitle(access), leaving { actions.allow(feature) }, Modifier.fillMaxWidth())
+                } else {
+                    PrimaryButton(feature.buttonTitle(access), leaving { actions.allow(feature) }, Modifier.fillMaxWidth())
+                    if (feature.canBeRestricted) SecondaryButton("Open App Info", leaving(actions.openAppInfo), Modifier.fillMaxWidth())
+                }
+            }
+            topic == Topic.Mirroring -> {
+                SheetTitle(R.drawable.ic_mirror, "Screen") { State("Asks") }
+                Text(
+                    "A Mac can show this screen live. Android asks you here each time, and nothing is shown before you say yes. " +
+                        "The notification of Orbynx says which Mac sees it, and ends it.",
+                    style = Theme.body, color = Theme.secondaryInk,
+                )
+                SecondaryButton("Done", onClose, Modifier.fillMaxWidth())
+            }
+            topic == Topic.ScreenOff -> {
+                SheetTitle(R.drawable.ic_moon, "With the screen off") {
+                    if (access.runsWithScreenOff) OnOff(true) else State("May stop", Theme.warning)
+                }
+                Text(
+                    "Some phones pause Orbynx soon after the screen turns off. Then your Macs lose the connection and get no notifications.\n\n" +
+                        "To keep it on, open Battery in Orbynx's app info and choose Unrestricted.",
+                    style = Theme.body, color = Theme.secondaryInk,
+                )
+                if (access.runsWithScreenOff) SecondaryButton("Change in Settings", leaving(actions.openBattery), Modifier.fillMaxWidth())
+                else PrimaryButton("Keep Connected", leaving(actions.openBattery), Modifier.fillMaxWidth())
+            }
+            topic == Topic.Unlocked -> {
+                SheetTitle(R.drawable.ic_lock, "Stay unlocked while charging") {}
+                Text(
+                    "Mirroring ends when this phone locks, and it can't be unlocked from a Mac. Orbynx can keep its screen on while it charges. " +
+                        "The screen gets dark after 30 seconds without a touch, but not on your Mac.",
+                    style = Theme.body, color = Theme.secondaryInk,
+                )
+                if (access.control) {
+                    Hint("Anyone who can reach this phone can use it then. Turn this on only in a safe place.")
+                    PrimaryButton("Keep Unlocked", leaving { actions.stayUnlocked(true) }, Modifier.fillMaxWidth())
+                } else {
+                    Hint("It needs Control, which is still off.")
+                    PrimaryButton("Allow Control", leaving { actions.allow(SharedFeature.Control) }, Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallAudio(isAllowed: Boolean) = Hint(
+    if (isAllowed) "Your Macs can also mute calls, and choose the microphone or headset."
+    else "Muting calls and choosing the microphone from a Mac is not allowed yet. Android has no switch for it. Your Mac can allow it once: " +
+        "connect this phone for debugging, and run scripts/install.sh --call-audio there.",
+)
+
+/** Slides up from the bottom, for a short explanation with what to do about it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = Theme.surface,
+        contentColor = Theme.palette.ink,
+        dragHandle = {
+            Box(Modifier.padding(top = 12.dp, bottom = 8.dp).size(36.dp, 4.dp).background(Theme.hairline, CircleShape))
+        },
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 10.dp, bottom = 20.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun SheetTitle(icon: Int, title: String, state: @Composable () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconTile(icon, size = 56.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = Theme.headline, color = Theme.palette.ink)
+            state()
+        }
+    }
+    Spacer(Modifier.height(2.dp))
+}
+
+/** Something to know, apart from the explanation. */
+@Composable
+private fun Hint(text: String) = Text(
+    text, Modifier.fillMaxWidth().background(Theme.subtleSurface, RoundedCornerShape(16.dp)).padding(14.dp), style = Theme.caption, color = Theme.secondaryInk,
+)
