@@ -229,13 +229,18 @@ object Theme {
     val onAccent: Color @Composable @ReadOnlyComposable get() = tones.onAccent
 
     val success: Color @Composable @ReadOnlyComposable get() = tones.success
+    val warning: Color @Composable @ReadOnlyComposable get() = tones.warning
     val danger: Color @Composable @ReadOnlyComposable get() = tones.danger
 
     val display = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.02).em)
     val headline = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
+    /** A value on the dashboard. All digits are equally wide, so that it doesn't shake while it changes. */
+    val figure = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.02).em, fontFeatureSettings = "tnum")
     val title = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
     val body = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
     val caption = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)
+    /** Above a group of rows. */
+    val label = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
     val code = TextStyle(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
     val mono = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
 }
