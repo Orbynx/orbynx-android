@@ -16,6 +16,7 @@ import com.orbynx.protocol.ConversationList
 import com.orbynx.protocol.ConversationListRequest
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.DismissNotifications
+import com.orbynx.protocol.ComputerState
 import com.orbynx.protocol.FileData
 import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileDownloadRequest
@@ -71,6 +72,7 @@ import com.orbynx.protocol.conversationListRequest
 import com.orbynx.protocol.deviceDescription
 import com.orbynx.protocol.dismissNotifications
 import com.orbynx.protocol.empty
+import com.orbynx.protocol.computerState
 import com.orbynx.protocol.fileData
 import com.orbynx.protocol.fileDownloadFailure
 import com.orbynx.protocol.fileDownloadRequest
@@ -520,4 +522,19 @@ fun callAudioChanged(request: Int, muted: Boolean? = null, device: String? = nul
         muted?.let { this.muted = it }
         device?.let { this.device = it }
     }
+}
+
+/** What a Mac says about itself. */
+val COMPUTER: ComputerState = computerState {
+    access = true
+    sharesFiles = true
+    battery = batteryStatus(82, BatteryStatus.State.STATE_CHARGING, BatteryStatus.Source.SOURCE_AC)
+    storageSize = 994_662_584_320
+    storageFree = 412_316_860_416
+    memorySize = 38_654_705_664
+    memoryUsed = 21_474_836_480
+    processorLoad = 0
+    uptime = 356_400
+    processor = "Apple M4 Pro"
+    product = "MacBook Pro (14-inch, 2024)"
 }

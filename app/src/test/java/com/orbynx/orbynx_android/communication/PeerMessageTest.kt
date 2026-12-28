@@ -15,6 +15,7 @@ import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.NotificationResult
 import com.orbynx.protocol.PairReject
+import com.orbynx.protocol.computerState
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhoneCall
 import com.orbynx.protocol.PhoneNotification
@@ -55,7 +56,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(67, all.size)
+        assertEquals(69, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -414,6 +415,18 @@ class PeerMessageTest {
             "clipboard_state_no_access" to clipboardStateMessage(false),
             "clipboard_text" to clipboardTextMessage(1_798_100_000_123, "Hé 👩‍💻\n\thttps://example.com/?q=1&b=ü", 2),
             "clipboard_text_too_long" to clipboardTextMessage(1_798_100_000_456, "a".repeat(ClipboardLimits.MAX_BYTES + 1), -1),
+            "watch_computer" to watchComputerMessage(false),
+            "watch_computer_live" to watchComputerMessage(true),
+            "computer_state" to peerMessage { computerState = COMPUTER },
+            "computer_state_no_battery" to peerMessage {
+                computerState = computerState {
+                    access = true
+                    storageSize = 1000
+                    memorySize = 2000
+                    processorLoad = 100
+                }
+            },
+            "computer_state_no_access" to peerMessage { computerState = computerState { sharesFiles = true } },
         )
     }
 }
