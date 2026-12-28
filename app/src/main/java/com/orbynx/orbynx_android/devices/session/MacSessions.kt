@@ -5,6 +5,7 @@ import com.orbynx.orbynx_android.communication.ControlLimits
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.NotificationLimits
+import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PhotoLimits
 import com.orbynx.orbynx_android.communication.SecureChannelError
 import com.orbynx.orbynx_android.communication.TextLimits
@@ -15,13 +16,16 @@ import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.protocol.AlbumListRequest
 import com.orbynx.protocol.CallListRequest
 import com.orbynx.protocol.CallResult
+import com.orbynx.protocol.ComputerState
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
+import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListRequest
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.MirrorFrameReceived
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.PageRequest
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PeerMessage.ContentCase
 import com.orbynx.protocol.PhotoListRequest
@@ -141,6 +145,9 @@ class MacSessions(
         /** `null` while the Mac doesn't want to see the screen. */
         val mirror = MutableStateFlow<MirrorRequest?>(null)
 
+        /** What this phone asks the Mac for. */
+        val requests = MacRequests()
+
         /** What the Mac's user does with the screen of a request: touch, keys and text, in this order. None may get lost. */
         val inputs = Channel<Pair<MirrorRequest, PeerMessage>>(ControlLimits.MAX_WAITING)
     }
@@ -150,6 +157,23 @@ class MacSessions(
 
     /** The ids of the Macs with an open session. */
     val connected: Flow<Set<String>> = sessions.map { it.keys }.distinctUntilChanged()
+
+    private val _computers = MutableStateFlow<Map<String, ComputerState>>(emptyMap())
+
+    /** What the Macs said last about themselves, by id. It stays after they left, until they are removed. */
+    val computers: StateFlow<Map<String, ComputerState>> = _computers.asStateFlow()
+
+    /**
+     * The ids of the Macs that can be asked for files now. An older Mac app
+     * says nothing about itself, and would end the session.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val answering: Flow<Set<String>> = sessions
+        .flatMapLatest { open ->
+            if (open.isEmpty()) flowOf(emptySet())
+            else combine(open.map { (id, session) -> session.requests.isAllowed.map { if (it) id else null } }) { it.filterNotNull().toSet() }
+        }
+        .distinctUntilChanged()
 
     /** Whether a Mac waits for the rest of a file. It stays `true` for a moment, so that it doesn't flicker between files. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -178,6 +202,7 @@ class MacSessions(
      * screen, [answerControl] does what its user does there, [answerCalls]
      * handles calls, and
      * [answerNotifications] does what it wants with the notifications.
+     * [sendRequests] asks it for something in turn.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -218,14 +243,15 @@ class MacSessions(
             // Only now that `unlink` can find the session, so a Mac that is being removed never keeps one.
             if (!devices.describe(mac, channel.remotePublicKey)) return channel.send(NOT_LINKED)
             channel.send(peerMessage { hello = describeThisPhone() })
-            listen(session)
+            listen(mac.id, session)
         } finally {
+            session.requests.end()
             sessions.update { if (it[mac.id] === session) it - mac.id else it }
         }
     }
 
     /** Answers the Mac until it says that it removed this phone. */
-    private suspend fun listen(session: Session) {
+    private suspend fun listen(macId: String, session: Session) {
         while (true) {
             val message = session.channel.receive(SILENCE_MILLIS)
             when (message.contentCase) {
@@ -317,6 +343,15 @@ class MacSessions(
                     requireContract(message.changeCallAudio.isValid)
                     session.handleCall(message)
                 }
+                ContentCase.COMPUTER_STATE -> {
+                    requireContract(message.computerState.isValid)
+                    // Not after `unlink`, which forgets it.
+                    if (sessions.value[macId] === session) _computers.update { it + (macId to message.computerState) }
+                    session.requests.allow()
+                }
+                // Blocking: while a part is written, nothing more is read. So the network slows the Mac down to the speed of the storage.
+                ContentCase.FILES, ContentCase.FILES_FAILED, ContentCase.FILE_START, ContentCase.FILE_DATA, ContentCase.FILE_END,
+                ContentCase.DOWNLOAD_FAILED -> requireContract(session.requests.handle(message))
                 // The Mac stays listed until this phone's user removes it.
                 ContentCase.NOT_LINKED -> return
                 else -> throw SecureChannelError.UnexpectedMessage()
@@ -509,6 +544,21 @@ class MacSessions(
         }
     }
 
+    /** One page of a folder that a Mac shares. */
+    @Throws(MacFileError::class)
+    suspend fun files(macId: String, path: String, page: PageRequest): Page<FileEntry> =
+        (sessions.value[macId]?.requests ?: throw MacFileError.Offline()).list(path, page)
+
+    /** Loads a file of a Mac, from [offset] on. Returns once [receiver] has all of it. Cancelling it tells the Mac to stop. */
+    @Throws(MacFileError::class)
+    suspend fun download(macId: String, path: String, offset: Long, receiver: FileReceiver) =
+        (sessions.value[macId]?.requests ?: throw MacFileError.Offline()).download(path, offset, receiver)
+
+    /** Sends what [files] and [download] ask for, until cancelled. Otherwise the same rules as [publish]. */
+    suspend fun sendRequests() = forEachSession { session ->
+        for (request in session.requests.outgoing) session.channel.send(request)
+    }
+
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */
     private suspend fun forEachSession(work: suspend (Session) -> Unit): Unit = coroutineScope {
         val jobs = HashMap<Session, Job>()
@@ -548,6 +598,7 @@ class MacSessions(
         devices.revoke(macId)
         // It may have connected again in between.
         dismiss(macId)
+        _computers.update { it - macId }
     }
 
     private suspend fun dismiss(macId: String) {

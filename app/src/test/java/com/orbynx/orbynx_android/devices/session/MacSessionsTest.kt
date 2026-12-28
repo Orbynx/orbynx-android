@@ -1,5 +1,6 @@
 package com.orbynx.orbynx_android.devices.session
 
+import com.orbynx.orbynx_android.communication.COMPUTER
 import com.orbynx.orbynx_android.communication.FakeMessageChannel
 import com.orbynx.orbynx_android.communication.MessageChannel
 import com.orbynx.orbynx_android.communication.NOT_LINKED
@@ -220,6 +221,40 @@ class MacSessionsTest {
         runCurrent()
         assertEquals(setOf("mac-1"), connected())
         secondJob.cancel()
+    }
+
+    // What this phone asks for
+
+    @Test fun aMacTellsHowItIsAndIsAskedForFilesOnlyThen() = test {
+        backgroundScope.launch { sessions.sendRequests() }
+        val (channel, job) = connect()
+        val page = pageRequest(10)
+        assertTrue(sessions.answering.first().isEmpty())
+        assertTrue(runCatching { sessions.files("mac-1", "", page) }.exceptionOrNull() is MacFileError.Offline)
+        channel.says(peerMessage { computerState = COMPUTER })
+        runCurrent()
+        assertEquals(mapOf("mac-1" to COMPUTER), sessions.computers.value)
+        assertEquals(setOf("mac-1"), sessions.answering.first())
+
+        val answer = launch { assertEquals(3, sessions.files("mac-1", "", page).total) }
+        runCurrent()
+        assertEquals(peerMessage { listFiles = fileListRequest(1, "", page) }, channel.sent.value.last())
+        channel.says(peerMessage { files = fileList(1, Page(emptyList(), null, 3)) })
+        answer.join()
+
+        channel.hangsUp()
+        job.join()
+        assertTrue(sessions.answering.first().isEmpty())
+        assertEquals("the last state stays", 1, sessions.computers.value.size)
+        sessions.unlink("mac-1")
+        assertTrue("until it is removed", sessions.computers.value.isEmpty())
+    }
+
+    @Test fun aStateThatMakesNoSenseEndsTheSession() = test {
+        val (channel, job) = connect()
+        channel.says(peerMessage { computerState = COMPUTER.copy { processorLoad = 101 } })
+        job.join()
+        assertTrue(sessions.computers.value.isEmpty())
     }
 
     // While it is open
