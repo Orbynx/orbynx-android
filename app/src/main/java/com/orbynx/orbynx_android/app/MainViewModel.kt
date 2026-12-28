@@ -1,13 +1,19 @@
 package com.orbynx.orbynx_android.app
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
+import com.orbynx.orbynx_android.files.mac.MacBrowser
+import com.orbynx.orbynx_android.files.mac.MacDownload
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.PairingState
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.orbynx_android.settings.PhoneAccess
 import com.orbynx.orbynx_android.shared.ThemePalette
+import com.orbynx.protocol.ComputerState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -15,19 +21,25 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 sealed interface Route {
     data object Devices : Route
 
-    /** The page of the linked Mac with this id. */
+    /** The dashboard of the linked Mac with this id. */
     data class Mac(val id: String) : Route
-    data object Scan : Route
+    /** The folders that this Mac shares. */
+    data class MacFiles(val id: String) : Route
+    data object Downloads : Route
+    data object Settings : Route
     data object Themes : Route
+    data object Scan : Route
 }
 
 sealed interface PhoneIdentity {
@@ -40,8 +52,9 @@ sealed interface PhoneIdentity {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OrbynxApplication
 
-    private val _route = MutableStateFlow<Route>(Route.Devices)
-    val route: StateFlow<Route> = _route.asStateFlow()
+    private val _routes = MutableStateFlow<List<Route>>(listOf(Route.Devices))
+    /** The open page is the last one. Back leads to the one before. */
+    val routes: StateFlow<List<Route>> = _routes.asStateFlow()
 
     private val _identity = MutableStateFlow<PhoneIdentity>(PhoneIdentity.Loading)
     val identity: StateFlow<PhoneIdentity> = _identity.asStateFlow()
@@ -52,42 +65,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** The ids of the Macs with an open session. */
     val connected: StateFlow<Set<String>> =
         app.sessions.connected.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    /** What the Macs said last about themselves, by id. */
+    val computers: StateFlow<Map<String, ComputerState>> = app.sessions.computers
+    /** The ids of the Macs that can be asked for files now. */
+    val answering: StateFlow<Set<String>> =
+        app.sessions.answering.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    val downloads: StateFlow<List<MacDownload>> = app.downloads.all
 
-    private val _sharesScreenTime = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to read the screen time. */
-    val sharesScreenTime: StateFlow<Boolean> = _sharesScreenTime.asStateFlow()
-
-    private val _sharesFiles = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to read the files. */
-    val sharesFiles: StateFlow<Boolean> = _sharesFiles.asStateFlow()
-
-    private val _sharesNotifications = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to read the notifications. */
-    val sharesNotifications: StateFlow<Boolean> = _sharesNotifications.asStateFlow()
-
-    private val _sharesTexts = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to read and send texts. */
-    val sharesTexts: StateFlow<Boolean> = _sharesTexts.asStateFlow()
-
-    private val _sharesContacts = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to read the contacts. */
-    val sharesContacts: StateFlow<Boolean> = _sharesContacts.asStateFlow()
-
-    private val _sharesCalls = MutableStateFlow(false)
-    /** Whether this phone's user allowed Orbynx to list, make and handle calls. */
-    val sharesCalls: StateFlow<Boolean> = _sharesCalls.asStateFlow()
-
-    private val _managesCallAudio = MutableStateFlow(false)
-    /** Whether the system lets Orbynx mute calls and choose their microphone. */
-    val managesCallAudio: StateFlow<Boolean> = _managesCallAudio.asStateFlow()
-
-    /** Whether this phone's user allowed Macs to control it. The system tells about a change. */
-    val allowsControl: StateFlow<Boolean> =
-        app.control.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.control.isAllowedNow)
-
-    /** Whether this phone's user allowed to share what is copied. The system tells about a change. */
-    val sharesClipboard: StateFlow<Boolean> =
-        app.clipboard.isAllowed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), app.clipboard.isAllowedNow)
+    private val checkedAccess = MutableStateFlow(PhoneAccess())
+    /** What this phone's user allowed. The system tells only about changes of control and the clipboard. */
+    val access: StateFlow<PhoneAccess> =
+        combine(checkedAccess, app.control.isAllowed, app.clipboard.isAllowed) { checked, control, clipboard ->
+            checked.copy(control = control, clipboard = clipboard)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PhoneAccess(app.control.isAllowedNow, app.clipboard.isAllowedNow))
 
     /** Orbynx was opened. If it missed something that was copied, this finds it. */
     fun lookAtClipboard() = app.clipboard.look()
@@ -97,9 +87,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stayUnlocked(on: Boolean) = app.stayUnlocked.turn(on)
 
-    private val _runsWithScreenOff = MutableStateFlow(false)
-    /** Whether this phone's user exempted Orbynx from the battery optimization. */
-    val runsWithScreenOff: StateFlow<Boolean> = _runsWithScreenOff.asStateFlow()
+    private val _phoneName = MutableStateFlow("")
+    /** What Macs call this phone. */
+    val phoneName: StateFlow<String> = _phoneName.asStateFlow()
+
     val palette: StateFlow<ThemePalette> = app.themes.palette
     val pairing: StateFlow<PairingState> = app.pairing.state
 
@@ -108,8 +99,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pairingJob: Job? = null
 
+    /** One for each Mac, so that its files open where the user left them. Names stay in memory only. */
+    private val browsers = HashMap<String, MacBrowser>()
+
     init {
         viewModelScope.launch {
+            _phoneName.value = withContext(Dispatchers.IO) { app.thisPhone.describe().name }
             _identity.value = try {
                 PhoneIdentity.Ready(withContext(Dispatchers.IO) { app.identity.loadOrCreate().fingerprint })
             } catch (e: SecurityError) {
@@ -120,36 +115,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The system doesn't tell when the user changes it. */
     fun checkAccess() {
-        _sharesScreenTime.value = app.screenTime.isAllowed()
-        _sharesFiles.value = app.files.isAllowed()
-        _sharesNotifications.value = PhoneNotificationListener.isAllowed(app)
-        _sharesTexts.value = app.texts.checkAccess()
-        _sharesContacts.value = app.storedTexts.sharesContacts()
-        _sharesCalls.value = app.calls.checkAccess()
-        _managesCallAudio.value = app.systemCalls.canManageCalls()
-        _runsWithScreenOff.value = app.runsWithScreenOff()
+        checkedAccess.value = PhoneAccess(
+            screenTime = app.screenTime.isAllowed(),
+            files = app.files.isAllowed(),
+            notifications = PhoneNotificationListener.isAllowed(app),
+            texts = app.texts.checkAccess(),
+            contacts = app.storedTexts.sharesContacts(),
+            calls = app.calls.checkAccess(),
+            callAudio = app.systemCalls.canManageCalls(),
+            ownNotifications = app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+            runsWithScreenOff = app.runsWithScreenOff(),
+        )
     }
 
     fun selectTheme(palette: ThemePalette) = app.themes.select(palette)
 
-    fun openThemes() {
-        _route.value = Route.Themes
-    }
+    // Pages
 
-    fun openMac(mac: TrustedMac) {
-        _route.value = Route.Mac(mac.id)
+    /** Twice the same one is a double tap. */
+    fun open(route: Route) = _routes.update { if (it.last() == route) it else it + route }
+
+    fun goBack() {
+        if (routes.value.last() == Route.Scan) endPairing()
+        _routes.update { if (it.size > 1) it.dropLast(1) else it }
     }
 
     /** Starts over with a new scan, ending any connection. */
     fun openScanner() {
         endPairing()
-        _route.value = Route.Scan
+        open(Route.Scan)
     }
 
+    /** The first page. */
     fun openDevices() {
         endPairing()
-        _route.value = Route.Devices
+        _routes.value = listOf(Route.Devices)
     }
+
+    /** Whether a dashboard is on the screen. Then the Mac also sends what changes all the time. */
+    fun watch(isWatched: Boolean) {
+        app.isMacWatched.value = isWatched
+    }
+
+    // Linking
 
     /** The camera reports the same code many times: only the first one counts. */
     fun onScanned(text: String) {
@@ -161,6 +169,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun decide(codesMatch: Boolean) = app.pairing.decide(codesMatch)
 
     fun remove(mac: TrustedMac) {
+        browsers.remove(mac.id)
+        app.downloads.forget(mac.id)
         viewModelScope.launch { app.sessions.unlink(mac.id) }
     }
 
@@ -169,5 +179,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.pairing.reset()
     }
 
-    override fun onCleared() = endPairing()
+    // Files of a Mac
+
+    fun browser(macId: String): MacBrowser = browsers.getOrPut(macId) {
+        MacBrowser(viewModelScope) { path, page -> app.sessions.files(macId, path, page) }
+    }
+
+    /** Downloads what the user picked. */
+    fun downloadSelected(macId: String) {
+        val browser = browser(macId)
+        val folder = browser.folder.value
+        app.downloads.start(macId, folder.address, folder.selected)
+        browser.clearSelection()
+    }
+
+    fun pause(download: MacDownload) = app.downloads.pause(download.id)
+    fun resume(download: MacDownload) = app.downloads.resume(download.id)
+    fun remove(download: MacDownload) = app.downloads.remove(download.id)
+    fun removeFinishedDownloads() = app.downloads.removeFinished()
+
+    override fun onCleared() {
+        endPairing()
+        watch(false)
+    }
 }

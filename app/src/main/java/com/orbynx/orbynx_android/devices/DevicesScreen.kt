@@ -1,203 +1,217 @@
 package com.orbynx.orbynx_android.devices
 
-import android.text.format.DateUtils
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
 import com.orbynx.orbynx_android.app.PhoneIdentity
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
+import com.orbynx.orbynx_android.settings.PhoneAccess
+import com.orbynx.orbynx_android.settings.SharedFeature
+import com.orbynx.orbynx_android.shared.Group
+import com.orbynx.orbynx_android.shared.GroupRow
 import com.orbynx.orbynx_android.shared.IconTile
 import com.orbynx.orbynx_android.shared.OrbitMark
+import com.orbynx.orbynx_android.shared.Page
 import com.orbynx.orbynx_android.shared.PrimaryButton
 import com.orbynx.orbynx_android.shared.RoundIconButton
-import com.orbynx.orbynx_android.shared.StatusPill
 import com.orbynx.orbynx_android.shared.Theme
 import com.orbynx.orbynx_android.shared.card
+import com.orbynx.protocol.ComputerState
 
-/** Home screen: the Macs this phone trusts, and the way to link one. */
+/** What the first screen can open. */
+class HomeActions(
+    val link: () -> Unit,
+    val openSettings: () -> Unit,
+    val openMac: (TrustedMac) -> Unit,
+    val openFiles: (TrustedMac) -> Unit,
+    val openDownloads: () -> Unit,
+)
+
+/** The first screen: the Macs this phone trusts, how they are doing, and the way to link one. */
 @Composable
 fun DevicesScreen(
+    /** `null` until they are loaded. */
     devices: List<TrustedMac>?,
     /** The ids of the Macs with an open session. */
     connected: Set<String>,
+    /** What the Macs said last about themselves, by id. */
+    computers: Map<String, ComputerState>,
     identity: PhoneIdentity,
-    onLink: () -> Unit,
-    onOpenThemes: () -> Unit,
-    onOpen: (TrustedMac) -> Unit,
-    onRemove: (TrustedMac) -> Unit,
+    access: PhoneAccess,
+    /** What the list of downloads is about, such as "2 on their way". `null` if it is empty. */
+    downloads: String?,
+    actions: HomeActions,
 ) {
-    var removing by remember { mutableStateOf<TrustedMac?>(null) }
-
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OrbitMark(34.dp, animated = false)
-            Text("Orbynx", Modifier.weight(1f), style = Theme.title, color = Theme.palette.ink)
-            RoundIconButton(R.drawable.ic_palette, "Themes", onOpenThemes, tint = Theme.palette.primary)
+    Page(
+        title = if (devices.isNullOrEmpty()) "Orbynx" else if (devices.size == 1) "Your Mac" else "Your Macs",
+        onBack = null,
+        leading = { OrbitMark(34.dp, animated = false) },
+        actions = { RoundIconButton(R.drawable.ic_settings, "Settings", actions.openSettings) },
+        hasLargeTitle = !devices.isNullOrEmpty(),
+    ) {
+        if (identity is PhoneIdentity.Unavailable) {
+            Group(null) { GroupRow(R.drawable.ic_alert, "No Mac can connect", detail = identity.message, iconTint = Theme.danger) }
         }
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                Column(Modifier.padding(top = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Your Macs", style = Theme.display, color = Theme.palette.ink)
-                    Text(
-                        "This phone talks to them directly over your local network, with no cloud in between.",
-                        style = Theme.body,
-                        color = Theme.secondaryInk,
+        if (devices != null) {
+            if (devices.isEmpty()) Welcome(actions.link) else Macs(devices, connected, computers, downloads, actions)
+        }
+        if (!devices.isNullOrEmpty()) {
+            Sharing(access, actions.openSettings)
+            Group(null) { GroupRow(R.drawable.ic_add, "Link another Mac", detail = "Scan the code that it shows", onClick = actions.link) }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.Macs(
+    devices: List<TrustedMac>,
+    connected: Set<String>,
+    computers: Map<String, ComputerState>,
+    downloads: String?,
+    actions: HomeActions,
+) {
+    val single = devices.singleOrNull()
+    if (single != null) {
+        MacHero(single, computers[single.id], single.id in connected, onClick = { actions.openMac(single) })
+    } else {
+        for (mac in devices) MacCard(mac, computers[mac.id], mac.id in connected) { actions.openMac(mac) }
+    }
+    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (single != null) QuickTile(R.drawable.ic_folder, "Files", "On ${single.name}") { actions.openFiles(single) }
+        if (single != null || downloads != null) QuickTile(R.drawable.ic_download, "Downloads", downloads ?: "Nothing yet", actions.openDownloads)
+    }
+}
+
+@Composable
+private fun RowScope.QuickTile(@DrawableRes icon: Int, title: String, detail: String, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).fillMaxHeight().card().clickable(role = Role.Button, onClick = onClick).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        IconTile(icon, size = 42.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, style = Theme.title, color = Theme.palette.ink)
+            Text(detail, style = Theme.caption, color = Theme.secondaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** One of several Macs. */
+@Composable
+private fun MacCard(mac: TrustedMac, state: ComputerState?, isConnected: Boolean, onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().card().clickable(role = Role.Button, onClick = onOpen).padding(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MacDrawing(92.dp, isPortable(mac, state), isOn = isConnected)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                Text(mac.name, style = Theme.title, color = Theme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(productName(mac, state), style = Theme.caption, color = Theme.secondaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            MacStatus(isConnected)
+        }
+    }
+}
+
+/** How much of this phone its Macs get. */
+@Composable
+private fun Sharing(access: PhoneAccess, onOpen: () -> Unit) {
+    val on = SharedFeature.entries.filter { it.isOn(access) }
+    Column(
+        Modifier.fillMaxWidth().card().clickable(role = Role.Button, onClick = onOpen).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Shared from this phone", style = Theme.title, color = Theme.palette.ink)
+                Text(
+                    when (on.size) {
+                        0 -> "Choose what your Macs can use"
+                        SharedFeature.entries.size -> "Everything is on"
+                        else -> "${on.size} of ${SharedFeature.entries.size} are on"
+                    },
+                    style = Theme.caption, color = Theme.secondaryInk,
+                )
+            }
+            Icon(painterResource(R.drawable.ic_forward), null, Modifier.size(16.dp), tint = Theme.tertiaryInk)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            for (feature in SharedFeature.entries) {
+                val isOn = feature in on
+                Box(
+                    Modifier.size(36.dp).background(if (isOn) Theme.palette.wash else Theme.subtleSurface, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(feature.icon), if (isOn) "${feature.title} is on" else "${feature.title} is off", Modifier.size(17.dp),
+                        tint = if (isOn) Theme.palette.primary else Theme.tertiaryInk.copy(alpha = 0.55f),
                     )
                 }
             }
-            when {
-                devices == null -> Unit
-                devices.isEmpty() -> item { EmptyDevices() }
-                else -> items(devices, key = { it.id }) { mac ->
-                    MacCard(mac, mac.id in connected, Modifier.animateItem(), onOpen = { onOpen(mac) }, onRemove = { removing = mac })
-                }
-            }
-            item { Spacer(Modifier.height(8.dp)) }
         }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            PrimaryButton("Link to Mac", onLink, Modifier.fillMaxWidth(), R.drawable.ic_scan)
-            IdentityLine(identity)
-        }
-    }
-
-    removing?.let { mac ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove this Mac?", style = Theme.headline) },
-            text = { Text("This phone will no longer trust ${mac.name}. You can link it again with a new code.", style = Theme.body) },
-            confirmButton = {
-                TextButton({ onRemove(mac); removing = null }) { Text("Remove", style = Theme.title, color = Theme.danger) }
-            },
-            dismissButton = {
-                TextButton({ removing = null }) { Text("Keep", style = Theme.title, color = Theme.palette.ink) }
-            },
-        )
     }
 }
 
+/** No Mac is linked yet: what Orbynx is, and how to begin. */
 @Composable
-private fun EmptyDevices() {
-    Column(
-        Modifier.fillMaxWidth().card().padding(horizontal = 24.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        OrbitMark(120.dp)
+private fun Welcome(onLink: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(20.dp))
-        Text("No Macs yet", style = Theme.headline, color = Theme.palette.ink)
-        Spacer(Modifier.height(6.dp))
+        OrbitMark(176.dp)
+        Spacer(Modifier.height(26.dp))
+        Text("Your phone and Mac,\ntogether", style = Theme.display, color = Theme.palette.ink, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
         Text(
-            "On your Mac, open Orbynx and click Link New Device. Then scan the code it shows.",
-            style = Theme.body,
-            color = Theme.secondaryInk,
-            textAlign = TextAlign.Center,
+            "They talk directly over your local network, encrypted, with no cloud in between.",
+            style = Theme.body, color = Theme.secondaryInk, textAlign = TextAlign.Center,
         )
+        Spacer(Modifier.height(28.dp))
+        Column(Modifier.fillMaxWidth().card().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Step(1, "Open Orbynx on your Mac", "Keep both on the same Wi-Fi network.")
+            Step(2, "Click Link New Device", "Your Mac shows a code.")
+            Step(3, "Scan it with this phone", "Then compare six digits on both.")
+        }
+        Spacer(Modifier.height(22.dp))
+        PrimaryButton("Link to Mac", onLink, Modifier.fillMaxWidth(), R.drawable.ic_scan)
     }
 }
 
 @Composable
-private fun MacCard(mac: TrustedMac, isConnected: Boolean, modifier: Modifier, onOpen: () -> Unit, onRemove: () -> Unit) {
-    Column(modifier.fillMaxWidth().card().clickable(onClickLabel = "Show details", onClick = onOpen).padding(18.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconTile(R.drawable.ic_laptop)
-            Column(Modifier.weight(1f)) {
-                Text(mac.name, style = Theme.title, color = Theme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${mac.model} · ${mac.operatingSystem}",
-                    style = Theme.caption,
-                    color = Theme.secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            RoundIconButton(R.drawable.ic_close, "Remove ${mac.name}", onRemove, tint = Theme.tertiaryInk)
+private fun Step(number: Int, title: String, detail: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).background(Theme.palette.wash, CircleShape), contentAlignment = Alignment.Center) {
+            Text("$number", style = Theme.title, color = Theme.palette.primary)
         }
-        Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Theme.hairline))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MacStatus(isConnected)
-            Text(
-                linkedSince(mac.pairedAt),
-                Modifier.weight(1f),
-                style = Theme.caption,
-                color = Theme.tertiaryInk,
-                textAlign = TextAlign.End,
-            )
-        }
-    }
-}
-
-/** Green means that an encrypted session is open. */
-@Composable
-fun MacStatus(isConnected: Boolean) =
-    if (isConnected) StatusPill("Connected", Theme.success) else StatusPill("Linked", Theme.tertiaryInk)
-
-private fun linkedSince(time: Long): String {
-    val now = System.currentTimeMillis()
-    if (now - time < DateUtils.MINUTE_IN_MILLIS) return "Just now"
-    return DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS).toString()
-}
-
-/** This phone's fingerprint, or why there is none. */
-@Composable
-private fun IdentityLine(identity: PhoneIdentity) {
-    Row(
-        Modifier.background(Theme.subtleSurface, CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val failed = identity is PhoneIdentity.Unavailable
-        Icon(
-            painterResource(if (failed) R.drawable.ic_alert else R.drawable.ic_phone),
-            null,
-            Modifier.size(15.dp),
-            tint = if (failed) Theme.danger else Theme.palette.primary,
-        )
-        when (identity) {
-            PhoneIdentity.Loading -> Text("This phone", style = Theme.caption, color = Theme.palette.ink)
-            is PhoneIdentity.Ready -> {
-                Text("This phone", style = Theme.caption, color = Theme.palette.ink)
-                Text(identity.fingerprint.take(16).chunked(4).joinToString(" "), style = Theme.mono, color = Theme.tertiaryInk)
-            }
-            is PhoneIdentity.Unavailable -> Text(identity.message, style = Theme.caption, color = Theme.danger)
+        Column {
+            Text(title, style = Theme.title, color = Theme.palette.ink)
+            Text(detail, style = Theme.caption, color = Theme.secondaryInk)
         }
     }
 }

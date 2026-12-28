@@ -2,17 +2,19 @@ package com.orbynx.orbynx_android.app
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -38,7 +40,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -48,6 +52,7 @@ import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -55,14 +60,27 @@ import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.background.ForegroundService
 import com.orbynx.orbynx_android.calls.SystemCallLog
 import com.orbynx.orbynx_android.devices.DevicesScreen
+import com.orbynx.orbynx_android.devices.HomeActions
 import com.orbynx.orbynx_android.devices.MacScreen
+import com.orbynx.orbynx_android.devices.session.MacFileError
+import com.orbynx.orbynx_android.devices.storage.TrustedMac
+import com.orbynx.orbynx_android.files.mac.DownloadActions
+import com.orbynx.orbynx_android.files.mac.DownloadsScreen
+import com.orbynx.orbynx_android.files.mac.FilesActions
+import com.orbynx.orbynx_android.files.mac.MacDownload
+import com.orbynx.orbynx_android.files.mac.MacFilesScreen
+import com.orbynx.orbynx_android.files.mac.summary
 import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.ScanScreen
+import com.orbynx.orbynx_android.settings.SettingsActions
+import com.orbynx.orbynx_android.settings.SettingsScreen
+import com.orbynx.orbynx_android.settings.SharedFeature
 import com.orbynx.orbynx_android.shared.LocalPalette
 import com.orbynx.orbynx_android.shared.ThemePalette
 import com.orbynx.orbynx_android.shared.animatedPalette
 import com.orbynx.orbynx_android.shared.backdrop
+import com.orbynx.orbynx_android.shared.reduceMotion
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -90,7 +108,7 @@ class MainActivity : ComponentActivity() {
     private fun applyToWindow(palette: ThemePalette) {
         WindowCompat.getInsetsController(window, window.decorView).run {
             // The scanner has its own, and nobody can pick a theme there.
-            if (model.route.value != Route.Scan) {
+            if (model.routes.value.last() != Route.Scan) {
                 isAppearanceLightStatusBars = !palette.isDark
                 isAppearanceLightNavigationBars = !palette.isDark
             }
@@ -138,6 +156,30 @@ private fun Context.openAccessibilitySettings() = openSettings(Intent(Settings.A
 /** Orbynx's app info. Its battery page has no public address of its own. */
 private fun Context.openBatterySettings() =
     openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+/** Orbynx's own notifications, such as the one that says which Mac is connected. */
+private fun Context.openOwnNotificationSettings() = openSettings(
+    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName), Settings.ACTION_SETTINGS,
+)
+
+/** Shows a downloaded file in the app that the user has for it. */
+private fun Context.openDownload(address: String) = startFor(Intent(Intent.ACTION_VIEW), address)
+
+private fun Context.shareDownload(address: String) = startFor(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, address.toUri()), address)
+
+/** The other app may read this one file, and only until the user is done with it. */
+private fun Context.startFor(intent: Intent, address: String) {
+    val file = address.toUri()
+    val type = contentResolver.getType(file) ?: "application/octet-stream"
+    // Sending has the file in its extras, and needs it here too for the permission.
+    if (intent.action == Intent.ACTION_SEND) intent.setType(type).setClipData(ClipData.newRawUri(null, file)) else intent.setDataAndType(file, type)
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        startActivity(if (intent.action == Intent.ACTION_SEND) Intent.createChooser(intent, null) else intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "No app on this phone opens this file. It is in Download/Orbynx.", Toast.LENGTH_LONG).show()
+    }
+}
 
 /** Orbynx's app info, with its permissions. */
 private fun Context.openAppInfo() = openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_APPLICATION_SETTINGS)
@@ -194,7 +236,7 @@ private fun rememberAccess(permissions: Array<String>, onAnswer: () -> Unit): ()
 private fun OrbynxApp(model: MainViewModel) {
     val selectedPalette by model.palette.collectAsStateWithLifecycle()
     val palette = animatedPalette(selectedPalette)
-    val route by model.route.collectAsStateWithLifecycle()
+    val routes by model.routes.collectAsStateWithLifecycle()
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
     val tones = palette.tones
@@ -207,74 +249,37 @@ private fun OrbynxApp(model: MainViewModel) {
         background = tones.canvas,
         surfaceContainerHigh = tones.surface,
     )
+    // They may have changed in the system settings.
+    LifecycleResumeEffect(Unit) {
+        model.checkAccess()
+        onPauseOrDispose {}
+    }
     CompositionLocalProvider(LocalPalette provides palette) {
         MaterialTheme(colors) {
             Box(Modifier.fillMaxSize().backdrop()) {
-                BackHandler(enabled = route != Route.Devices) { model.openDevices() }
+                BackHandler(enabled = routes.size > 1, model::goBack)
+                val still = reduceMotion()
+                val pages = rememberSaveableStateHolder()
+                var known by remember { mutableStateOf(emptySet<String>()) }
+                LaunchedEffect(routes) {
+                    val open = routes.mapTo(HashSet()) { it.toString() }
+                    // A page that was closed starts at its top again.
+                    (known - open).forEach(pages::removeState)
+                    known = open
+                }
                 AnimatedContent(
-                    targetState = route,
+                    targetState = routes,
                     transitionSpec = {
-                        val direction = if (targetState == Route.Devices) -1 else 1
-                        (fadeIn(tween(300)) + slideInHorizontally(tween(350)) { direction * it / 8 }) togetherWith
-                            (fadeOut(tween(200)) + slideOutHorizontally(tween(350)) { -direction * it / 8 })
+                        val direction = if (targetState.size < initialState.size) -1 else 1
+                        if (still) fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                        else (fadeIn(tween(260)) + slideInHorizontally(tween(340)) { direction * it / 8 }) togetherWith
+                            (fadeOut(tween(180)) + slideOutHorizontally(tween(340)) { -direction * it / 8 })
                     },
+                    contentKey = { it.last() },
                     label = "route",
-                ) { current ->
-                    when (current) {
-                        Route.Devices -> {
-                            val devices by model.devices.collectAsStateWithLifecycle()
-                            val connected by model.connected.collectAsStateWithLifecycle()
-                            val identity by model.identity.collectAsStateWithLifecycle()
-                            if (!devices.isNullOrEmpty()) AskForNotifications()
-                            DevicesScreen(devices, connected, identity, model::openScanner, model::openThemes, model::openMac, model::remove)
-                        }
-                        is Route.Mac -> {
-                            val devices by model.devices.collectAsStateWithLifecycle()
-                            val connected by model.connected.collectAsStateWithLifecycle()
-                            val mac = devices?.firstOrNull { it.id == current.id }
-                            if (mac != null) {
-                                val sharesScreenTime by model.sharesScreenTime.collectAsStateWithLifecycle()
-                                val sharesFiles by model.sharesFiles.collectAsStateWithLifecycle()
-                                val sharesNotifications by model.sharesNotifications.collectAsStateWithLifecycle()
-                                val sharesTexts by model.sharesTexts.collectAsStateWithLifecycle()
-                                val sharesContacts by model.sharesContacts.collectAsStateWithLifecycle()
-                                val sharesCalls by model.sharesCalls.collectAsStateWithLifecycle()
-                                val managesCallAudio by model.managesCallAudio.collectAsStateWithLifecycle()
-                                val allowsControl by model.allowsControl.collectAsStateWithLifecycle()
-                                val sharesClipboard by model.sharesClipboard.collectAsStateWithLifecycle()
-                                val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
-                                val runsWithScreenOff by model.runsWithScreenOff.collectAsStateWithLifecycle()
-                                // They may have changed in the system settings.
-                                LifecycleResumeEffect(Unit) {
-                                    model.checkAccess()
-                                    onPauseOrDispose {}
-                                }
-                                val context = LocalContext.current
-                                MacScreen(
-                                    mac, mac.id in connected, sharesScreenTime, sharesFiles, sharesNotifications, sharesTexts, sharesContacts,
-                                    sharesCalls, managesCallAudio, sharesClipboard, allowsControl, staysUnlocked, runsWithScreenOff,
-                                    onAllowScreenTime = { context.openUsageAccessSettings() },
-                                    onAllowFiles = { context.openFileAccessSettings() },
-                                    onAllowNotifications = { context.openNotificationAccessSettings() },
-                                    onAllowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess),
-                                    onAllowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess),
-                                    onAllowClipboard = { context.openAccessibilitySettings() },
-                                    onAllowControl = { context.openAccessibilitySettings() },
-                                    onStayUnlocked = model::stayUnlocked,
-                                    onOpenBattery = { context.openBatterySettings() },
-                                    onClose = model::openDevices,
-                                )
-                            } else if (devices != null) {
-                                // It is no longer linked.
-                                LaunchedEffect(Unit) { model.openDevices() }
-                            }
-                        }
-                        Route.Scan -> {
-                            val pairing by model.pairing.collectAsStateWithLifecycle()
-                            ScanScreen(pairing, model::onScanned, model::decide, onScanAgain = model::openScanner, onClose = model::openDevices)
-                        }
-                        Route.Themes -> ThemesScreen(selectedPalette, model::selectTheme, model::openDevices)
-                    }
+                ) { shown ->
+                    // A page that is still below keeps its place, such as how far it was scrolled.
+                    pages.SaveableStateProvider(shown.last().toString()) { RoutePage(shown.last(), model, selectedPalette) }
                 }
                 AnimatedVisibility(
                     visible = showSplash,
@@ -282,6 +287,121 @@ private fun OrbynxApp(model: MainViewModel) {
                     exit = fadeOut(tween(450)) + scaleOut(tween(450), targetScale = 1.04f),
                 ) { SplashScreen { showSplash = false } }
             }
+        }
+    }
+}
+
+@Composable
+private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette) {
+    val context = LocalContext.current
+    val devices by model.devices.collectAsStateWithLifecycle()
+    val connected by model.connected.collectAsStateWithLifecycle()
+    val computers by model.computers.collectAsStateWithLifecycle()
+    val downloads by model.downloads.collectAsStateWithLifecycle()
+
+    /** The Mac of a page, or `null` if it is no longer linked. Then the page closes. */
+    @Composable
+    fun mac(id: String): TrustedMac? {
+        val mac = devices?.firstOrNull { it.id == id }
+        if (mac == null && devices != null) LaunchedEffect(Unit) { model.openDevices() }
+        return mac
+    }
+
+    when (route) {
+        Route.Devices -> {
+            val identity by model.identity.collectAsStateWithLifecycle()
+            val access by model.access.collectAsStateWithLifecycle()
+            if (!devices.isNullOrEmpty()) AskForNotifications()
+            DevicesScreen(
+                devices, connected, computers, identity, access, summary(downloads),
+                HomeActions(
+                    link = model::openScanner,
+                    openSettings = { model.open(Route.Settings) },
+                    openMac = { model.open(Route.Mac(it.id)) },
+                    openFiles = { model.open(Route.MacFiles(it.id)) },
+                    openDownloads = { model.open(Route.Downloads) },
+                ),
+            )
+        }
+        is Route.Mac -> {
+            val mac = mac(route.id) ?: return
+            LifecycleStartEffect(Unit) {
+                model.watch(true)
+                onStopOrDispose { model.watch(false) }
+            }
+            MacScreen(
+                mac, mac.id in connected, computers[mac.id], summary(downloads),
+                onOpenFiles = { model.open(Route.MacFiles(mac.id)) },
+                onOpenDownloads = { model.open(Route.Downloads) },
+                onRemove = { model.remove(mac) },
+                onClose = model::goBack,
+            )
+        }
+        is Route.MacFiles -> {
+            val mac = mac(route.id) ?: return
+            val browser = remember(route.id) { model.browser(route.id) }
+            val folder by browser.folder.collectAsStateWithLifecycle()
+            val answering by model.answering.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) { browser.appear() }
+            // Only a folder that nobody could ask for. After a lost connection, the user decides: a
+            // Mac app that can't do it would end each new one.
+            LaunchedEffect(mac.id in answering) { if (mac.id in answering && browser.folder.value.error is MacFileError.Offline) browser.appear() }
+            BackHandler { if (folder.selection.isNotEmpty()) browser.clearSelection() else if (!browser.goUp()) model.goBack() }
+            MacFilesScreen(
+                mac.name, folder, isDownloading = downloads.any { !it.isOver },
+                FilesActions(
+                    open = browser::open, goTo = browser::goTo, toggle = browser::toggle, selectAll = browser::selectAll, clearSelection = browser::clearSelection,
+                    reload = browser::reload, loadMore = browser::loadMore,
+                    download = {
+                        model.downloadSelected(mac.id)
+                        model.open(Route.Downloads)
+                    },
+                    openDownloads = { model.open(Route.Downloads) }, close = model::goBack,
+                ),
+            )
+        }
+        Route.Downloads -> DownloadsScreen(
+            downloads,
+            DownloadActions(
+                pause = model::pause, resume = model::resume, remove = model::remove, removeFinished = model::removeFinishedDownloads,
+                open = { (it.state as? MacDownload.State.Finished)?.let { file -> context.openDownload(file.address) } },
+                share = { (it.state as? MacDownload.State.Finished)?.let { file -> context.shareDownload(file.address) } },
+            ),
+            onClose = model::goBack,
+        )
+        Route.Settings -> {
+            val phoneName by model.phoneName.collectAsStateWithLifecycle()
+            val identity by model.identity.collectAsStateWithLifecycle()
+            val access by model.access.collectAsStateWithLifecycle()
+            val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
+            val allowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess)
+            val allowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess)
+            SettingsScreen(
+                phoneName, identity, access, staysUnlocked, palette.name,
+                SettingsActions(
+                    allow = {
+                        when (it) {
+                            SharedFeature.Notifications -> context.openNotificationAccessSettings()
+                            SharedFeature.Messages -> allowTexts()
+                            SharedFeature.Calls -> allowCalls()
+                            SharedFeature.Files -> context.openFileAccessSettings()
+                            SharedFeature.Clipboard, SharedFeature.Control -> context.openAccessibilitySettings()
+                            SharedFeature.ScreenTime -> context.openUsageAccessSettings()
+                        }
+                    },
+                    openAppInfo = { context.openAppInfo() },
+                    openBattery = { context.openBatterySettings() },
+                    openOwnNotifications = { context.openOwnNotificationSettings() },
+                    stayUnlocked = model::stayUnlocked,
+                    openThemes = { model.open(Route.Themes) },
+                ),
+                onClose = model::goBack,
+            )
+        }
+        Route.Themes -> ThemesScreen(palette, model::selectTheme, model::goBack)
+        Route.Scan -> {
+            val pairing by model.pairing.collectAsStateWithLifecycle()
+            ScanScreen(pairing, model::onScanned, model::decide, onScanAgain = model::openScanner, onClose = model::openDevices)
         }
     }
 }
