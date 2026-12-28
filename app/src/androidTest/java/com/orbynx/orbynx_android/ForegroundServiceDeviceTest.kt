@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
@@ -20,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.background.ForegroundService
+import com.orbynx.orbynx_android.communication.COMPUTER
 import com.orbynx.orbynx_android.communication.NOT_LINKED
 import com.orbynx.orbynx_android.communication.PING
 import com.orbynx.orbynx_android.communication.PONG
@@ -29,9 +31,12 @@ import com.orbynx.orbynx_android.communication.deviceDescription
 import com.orbynx.orbynx_android.communication.dismissNotifications
 import com.orbynx.orbynx_android.communication.fileDownloadFailure
 import com.orbynx.orbynx_android.communication.fileDownloadRequest
+import com.orbynx.orbynx_android.communication.fileData
+import com.orbynx.orbynx_android.communication.fileEntry
 import com.orbynx.orbynx_android.communication.fileEnded
 import com.orbynx.orbynx_android.communication.fileListFailure
 import com.orbynx.orbynx_android.communication.fileListRequest
+import com.orbynx.orbynx_android.communication.fileStart
 import com.orbynx.orbynx_android.communication.imageRequest
 import com.orbynx.orbynx_android.communication.keyPressed
 import com.orbynx.orbynx_android.communication.mirrorEndedMessage
@@ -44,11 +49,13 @@ import com.orbynx.orbynx_android.communication.subscribed
 import com.orbynx.orbynx_android.communication.touch
 import com.orbynx.orbynx_android.communication.typed
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
+import com.orbynx.orbynx_android.files.mac.MacDownload
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.security.DeviceIdentity
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.MirrorVideo
@@ -148,6 +155,30 @@ class ForegroundServiceDeviceTest {
         } finally {
             file.delete()
         }
+    }
+
+    /** The other way round, also with the app closed: the phone asks this Mac for a file and saves it. */
+    private suspend fun loadFromMac(channel: SecureChannel) {
+        channel.send(subscribed(Subscribe.Topic.TOPIC_COMPUTER))
+        assertTrue("no page shows it", channel.receive(5_000).run { hasWatchComputer() && !watchComputer.live })
+        channel.send(peerMessage { computerState = COMPUTER })
+        withTimeout(5_000) { app.sessions.answering.first { mac.id in it } }
+        val content = Random(2).nextBytes(2_000_000)
+        app.downloads.start(mac.id, "Shared", listOf(fileEntry("Orbynx test.bin", FileEntry.Kind.KIND_FILE, 1, content.size.toLong())))
+        try {
+            val request = channel.receive(5_000).downloadFile
+            assertEquals("Shared/Orbynx test.bin", request.path)
+            channel.send(peerMessage { fileStart = fileStart(request.id, content.size.toLong(), 1) })
+            for (part in content.asList().chunked(60_000)) channel.send(peerMessage { fileData = fileData(request.id, part.toByteArray()) })
+            channel.send(fileEnded(request.id))
+            waitUntil { app.downloads.all.value.single().isOver }
+            val address = Uri.parse((app.downloads.all.value.single().state as MacDownload.State.Finished).address)
+            assertTrue(content.contentEquals(app.contentResolver.openInputStream(address)!!.use { it.readBytes() }))
+            app.contentResolver.delete(address, null, null)
+        } finally {
+            app.downloads.forget(mac.id)
+        }
+        channel.send(subscribed())
     }
 
     /** With the app closed: reads a real notification of another app, replies to it and clears it. */
@@ -401,6 +432,7 @@ class ForegroundServiceDeviceTest {
                 if (answer.hasFiles()) assertEquals(7, answer.files.id)
                 else assertEquals(fileListFailure(7, FileListFailure.Reason.REASON_NO_ACCESS), answer.filesFailed)
                 download(channel)
+                loadFromMac(channel)
                 useNotifications(channel)
                 showScreen(channel)
                 controlPhone(channel)

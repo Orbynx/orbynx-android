@@ -28,6 +28,8 @@ import com.orbynx.orbynx_android.devices.session.announce
 import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.files.mac.MacDownloads
+import com.orbynx.orbynx_android.files.mac.PhoneDownloads
 import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.messages.SavedReadMarks
 import com.orbynx.orbynx_android.messages.SystemTexts
@@ -48,6 +50,7 @@ import com.orbynx.protocol.BatteryStatus
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.peerMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -100,10 +103,15 @@ class OrbynxApplication : Application() {
         )
     }
     val sessions by lazy {
-        MacSessions(devices, ThisPhone(this)::describe) { visitor ->
+        MacSessions(devices, thisPhone::describe) { visitor ->
             SecureChannel.respond(visitor, identity.loadOrCreate())
         }
     }
+    val thisPhone by lazy { ThisPhone(this) }
+    /** Whether the page of a Mac is on this phone's screen. */
+    val isMacWatched = MutableStateFlow(false)
+    /** What this phone's user downloads from their Macs. */
+    val downloads by lazy { MacDownloads(sessions::download, sessions.answering, PhoneDownloads(this)) }
     val announcer by lazy {
         PhoneAnnouncer(
             devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer, LocalNetwork.changes(this),
@@ -113,7 +121,7 @@ class OrbynxApplication : Application() {
         }
     }
     val pairing by lazy {
-        PairingService(PairingSessionValidator(), devices, ThisPhone(this)::describe) { session ->
+        PairingService(PairingSessionValidator(), devices, thisPhone::describe) { session ->
             val (phone, connection) = withContext(Dispatchers.IO) {
                 identity.loadOrCreate() to
                     TCPConnection(session.host, session.port, LocalNetwork.socketFactory(this@OrbynxApplication, session.host))

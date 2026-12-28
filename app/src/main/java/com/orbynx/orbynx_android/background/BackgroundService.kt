@@ -4,11 +4,13 @@ import com.orbynx.orbynx_android.calls.PhoneCalls
 import com.orbynx.orbynx_android.clipboard.PhoneClipboard
 import com.orbynx.orbynx_android.communication.callStateMessage
 import com.orbynx.orbynx_android.communication.controlStateMessage
+import com.orbynx.orbynx_android.communication.watchComputerMessage
 import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.control.StayUnlocked
 import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
+import com.orbynx.orbynx_android.files.mac.MacDownloads
 import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
@@ -131,6 +133,26 @@ class ClipboardService(private val sessions: MacSessions, private val clipboard:
     override suspend fun run(): Unit = coroutineScope {
         launch(Dispatchers.Default) { clipboard.run() }
         sessions.publish(mapOf(Subscribe.Topic.TOPIC_CLIPBOARD to clipboard.updates()))
+    }
+}
+
+/**
+ * Asks the connected Macs how they are doing, sends them this phone's requests
+ * for files, and downloads those that its user picked.
+ */
+class ComputerService(
+    private val sessions: MacSessions,
+    private val downloads: MacDownloads,
+    /** Whether someone looks at a Mac here. Then it also tells what changes all the time. */
+    private val isWatched: Flow<Boolean>,
+    /** Keeps the phone from sleeping until cancelled. */
+    private val stayAwake: suspend () -> Unit,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_COMPUTER to isWatched.map(::watchComputerMessage))) }
+        launch { sessions.sendRequests() }
+        launch { downloads.isRunning.collectLatest { if (it) stayAwake() } }
+        withContext(Dispatchers.IO) { downloads.run() }
     }
 }
 

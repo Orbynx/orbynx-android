@@ -60,6 +60,7 @@ class ForegroundService : Service() {
         FileService(app.sessions, app.files),
         PhotoService(app.sessions, app.photos),
         TransferService(app.sessions, app.files, ::stayAwake),
+        ComputerService(app.sessions, app.downloads, app.isMacWatched, ::stayAwake),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
         CallService(app.sessions, app.calls),
@@ -108,9 +109,10 @@ class ForegroundService : Service() {
 
     private suspend fun followStatus() =
         combine(
-            app.devices.devices, app.sessions.connected, app.sessions.isSending, mirror.watcher, app.control.isAllowed,
-        ) { macs, connected, isSending, watcher, canControl ->
-            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher, canControl)
+            app.devices.devices, app.sessions.connected, combine(app.sessions.isSending, app.downloads.isRunning, ::Pair), mirror.watcher,
+            app.control.isAllowed,
+        ) { macs, connected, (isSending, isReceiving), watcher, canControl ->
+            connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher, canControl, isReceiving)
         }.combine(combine(app.stayUnlocked.isActive, app.control.isAllowed, Boolean::and)) { status, staysUnlocked ->
             // Nobody should forget it.
             status.copy(note = if (staysUnlocked) "Stays unlocked" else null)
@@ -240,6 +242,7 @@ internal data class ConnectionStatus(val title: String, val text: String, val no
  */
 internal fun connectionStatus(
     connectedMacs: List<String>, isSending: Boolean = false, watcher: String? = null, canControl: Boolean = false,
+    isReceiving: Boolean = false,
 ) = when {
     watcher != null -> ConnectionStatus(
         "Showing this screen on $watcher",
@@ -247,9 +250,16 @@ internal fun connectionStatus(
     )
     connectedMacs.isEmpty() -> ConnectionStatus("Not connected", "This phone connects when Orbynx is open on your Mac.")
     connectedMacs.size == 1 -> ConnectionStatus(
-        "Connected to ${connectedMacs.single()}", if (isSending) "Sending files…" else "Directly over your local network.",
+        "Connected to ${connectedMacs.single()}", transfers(isSending, isReceiving) ?: "Directly over your local network.",
     )
     else -> ConnectionStatus(
-        "Connected to ${connectedMacs.size} Macs", if (isSending) "Sending files…" else connectedMacs.joinToString(", "),
+        "Connected to ${connectedMacs.size} Macs", transfers(isSending, isReceiving) ?: connectedMacs.joinToString(", "),
     )
+}
+
+private fun transfers(isSending: Boolean, isReceiving: Boolean) = when {
+    isSending && isReceiving -> "Sending and downloading files…"
+    isSending -> "Sending files…"
+    isReceiving -> "Downloading files…"
+    else -> null
 }
