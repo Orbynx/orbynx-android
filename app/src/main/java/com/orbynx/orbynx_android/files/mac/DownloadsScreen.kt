@@ -29,6 +29,7 @@ import com.orbynx.orbynx_android.shared.Group
 import com.orbynx.orbynx_android.shared.IconTile
 import com.orbynx.orbynx_android.shared.Meter
 import com.orbynx.orbynx_android.shared.Page
+import com.orbynx.orbynx_android.shared.PrimaryButton
 import com.orbynx.orbynx_android.shared.RowDivider
 import com.orbynx.orbynx_android.shared.SecondaryButton
 import com.orbynx.orbynx_android.shared.Theme
@@ -43,24 +44,36 @@ class DownloadActions(
     val removeFinished: () -> Unit,
     val open: (MacDownload) -> Unit,
     val share: (MacDownload) -> Unit,
+    val accept: (IncomingFiles) -> Unit,
+    /** Declines or stops it, or takes it off the list. Files that are complete stay. */
+    val dismiss: (IncomingFiles) -> Unit,
+    val openIncoming: (IncomingFiles) -> Unit,
 )
 
-/** What this phone downloads from its Macs, and what it has downloaded since Orbynx started. */
+/** What this phone downloads from its Macs, what they send to it, and what has arrived since Orbynx started. */
 @Composable
-fun DownloadsScreen(downloads: List<MacDownload>, actions: DownloadActions, onClose: () -> Unit) {
+fun DownloadsScreen(downloads: List<MacDownload>, incoming: List<IncomingFiles>, actions: DownloadActions, onClose: () -> Unit) {
     Page("Downloads", onClose) {
-        if (downloads.isEmpty()) {
+        if (downloads.isEmpty() && incoming.isEmpty()) {
             Spacer(Modifier.height(40.dp))
             EmptyMessage(
-                R.drawable.ic_download, "Nothing yet", "Open the files of a Mac and pick some. They are saved in Download/Orbynx on this phone.",
+                R.drawable.ic_download, "Nothing yet", "Send files from the menu bar of your Mac, or open its files here and pick some. They are saved in Download/Orbynx on this phone.",
                 Modifier.align(Alignment.CenterHorizontally),
             )
             return@Page
+        }
+        if (incoming.isNotEmpty()) Group("Sent to this phone") {
+            for ((index, files) in incoming.asReversed().withIndex()) key(files.id) {
+                if (index > 0) RowDivider()
+                IncomingRow(files, actions)
+            }
         }
         val (finished, open) = downloads.partition { it.state is MacDownload.State.Finished }
         if (open.isNotEmpty()) Rows("On their way", null, open, actions)
         if (finished.isNotEmpty()) {
             Rows("On this phone", "Saved in Download/Orbynx.", finished.asReversed(), actions)
+        }
+        if (finished.isNotEmpty() || incoming.any { it.state is IncomingFiles.State.Finished }) {
             SecondaryButton("Clear List", actions.removeFinished, Modifier.fillMaxWidth())
         }
     }
@@ -103,6 +116,37 @@ private fun DownloadRow(download: MacDownload, actions: DownloadActions) {
                 is MacDownload.State.Finished -> RowButton(R.drawable.ic_share, "Share") { actions.share(download) }
             }
             if (!isFinished) RowButton(R.drawable.ic_close, "Cancel") { actions.remove(download) }
+        }
+    }
+}
+
+@Composable
+private fun IncomingRow(files: IncomingFiles, actions: DownloadActions) {
+    val state = files.state
+    val isFinished = state is IncomingFiles.State.Finished
+    val isFailed = state is IncomingFiles.State.Failed
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (isFinished) Modifier.clickable(onClickLabel = "Open", role = Role.Button) { actions.openIncoming(files) } else Modifier)
+            .padding(start = 16.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.heightIn(min = 46.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val icon = if (isFailed) R.drawable.ic_alert else if (files.count == 1) fileIcon(files.title, null) else R.drawable.ic_folder
+            IconTile(icon, size = 40.dp, tint = if (isFailed) Theme.danger else Theme.palette.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(files.headline, style = Theme.title, color = Theme.palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(files.detail, style = Theme.caption.copy(fontFeatureSettings = "tnum"), color = Theme.secondaryInk)
+                if (!files.isOver && state != IncomingFiles.State.Asking) Meter(files.progress, Modifier.padding(top = 4.dp), thickness = 5.dp)
+            }
+            if (state != IncomingFiles.State.Asking) RowButton(R.drawable.ic_close, if (files.isOver) "Remove from the list" else "Stop") { actions.dismiss(files) }
+        }
+        if (state == IncomingFiles.State.Asking) {
+            Row(Modifier.padding(end = 8.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton("Decline", { actions.dismiss(files) }, Modifier.weight(1f))
+                PrimaryButton("Accept", { actions.accept(files) }, Modifier.weight(1f))
+            }
         }
     }
 }

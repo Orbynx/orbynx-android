@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
+import com.orbynx.orbynx_android.files.mac.IncomingFiles
 import com.orbynx.orbynx_android.files.mac.MacBrowser
 import com.orbynx.orbynx_android.files.mac.MacDownload
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
@@ -71,6 +72,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val answering: StateFlow<Set<String>> =
         app.sessions.answering.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     val downloads: StateFlow<List<MacDownload>> = app.downloads.all
+    /** Files that Macs send to this phone. */
+    val incoming: StateFlow<List<IncomingFiles>> = app.offers.all
+    /** Whether this phone asks before it takes them. */
+    val asksBeforeFiles: StateFlow<Boolean> = app.offers.asksFirst
 
     private val checkedAccess = MutableStateFlow(PhoneAccess())
     /** What this phone's user allowed. The system tells only about changes of control and the clipboard. */
@@ -197,7 +202,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pause(download: MacDownload) = app.downloads.pause(download.id)
     fun resume(download: MacDownload) = app.downloads.resume(download.id)
     fun remove(download: MacDownload) = app.downloads.remove(download.id)
-    fun removeFinishedDownloads() = app.downloads.removeFinished()
+    fun removeFinishedDownloads() {
+        app.downloads.removeFinished()
+        app.offers.removeFinished()
+    }
+
+    fun accept(files: IncomingFiles) = app.offers.accept(files.id)
+    /** Declines or stops it if it isn't over. */
+    fun remove(files: IncomingFiles) = app.offers.remove(files.id)
+    fun askBeforeFiles(on: Boolean) = app.offers.askFirst(on)
 
     override fun onCleared() {
         endPairing()

@@ -53,6 +53,8 @@ class SettingsActions(
     val openBattery: () -> Unit,
     val openOwnNotifications: () -> Unit,
     val stayUnlocked: (Boolean) -> Unit,
+    /** Whether this phone asks before it takes files from a Mac. */
+    val askBeforeFiles: (Boolean) -> Unit,
     val openThemes: () -> Unit,
 )
 
@@ -68,6 +70,7 @@ fun SettingsScreen(
     identity: PhoneIdentity,
     access: PhoneAccess,
     staysUnlocked: Boolean,
+    asksBeforeFiles: Boolean,
     paletteName: String,
     actions: SettingsActions,
     onClose: () -> Unit,
@@ -103,18 +106,14 @@ fun SettingsScreen(
                 detail = if (access.control) "So that mirroring doesn't end" else "Allow Control first",
                 onClick = { if (isUnlocked) actions.stayUnlocked(false) else open = Topic.Unlocked },
                 showsArrow = false,
-            ) {
-                // The row does it, so that the whole line can be tapped.
-                Switch(
-                    isUnlocked, null, Modifier.semantics { contentDescription = if (isUnlocked) "On" else "Off" },
-                    enabled = access.control,
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = Theme.palette.primary, checkedThumbColor = Theme.onAccent, uncheckedTrackColor = Theme.subtleSurface,
-                        uncheckedBorderColor = Theme.hairline, uncheckedThumbColor = Theme.tertiaryInk, disabledUncheckedTrackColor = Theme.subtleSurface,
-                        disabledUncheckedBorderColor = Theme.hairline, disabledUncheckedThumbColor = Theme.hairline,
-                    ),
-                )
-            }
+            ) { Toggle(isUnlocked, access.control) }
+        }
+
+        Group("Files from your Macs", footer = "Saved in Download/Orbynx on this phone.") {
+            GroupRow(
+                R.drawable.ic_download, "Ask before receiving", detail = if (asksBeforeFiles) "You accept files before they are saved" else "Files are saved right away",
+                onClick = { actions.askBeforeFiles(!asksBeforeFiles) }, showsArrow = false,
+            ) { Toggle(asksBeforeFiles) }
         }
 
         Group("Appearance") {
@@ -148,6 +147,18 @@ fun SettingsScreen(
 
     open?.let { topic -> TopicSheet(topic, access, actions, onClose = { open = null }) }
 }
+
+/** The row does it, so that the whole line can be tapped. */
+@Composable
+private fun Toggle(isOn: Boolean, isEnabled: Boolean = true) = Switch(
+    isOn, null, Modifier.semantics { contentDescription = if (isOn) "On" else "Off" },
+    enabled = isEnabled,
+    colors = SwitchDefaults.colors(
+        checkedTrackColor = Theme.palette.primary, checkedThumbColor = Theme.onAccent, uncheckedTrackColor = Theme.subtleSurface,
+        uncheckedBorderColor = Theme.hairline, uncheckedThumbColor = Theme.tertiaryInk, disabledUncheckedTrackColor = Theme.subtleSurface,
+        disabledUncheckedBorderColor = Theme.hairline, disabledUncheckedThumbColor = Theme.hairline,
+    ),
+)
 
 @Composable
 private fun OnOff(isOn: Boolean) = State(if (isOn) "On" else "Off", if (isOn) Theme.success else null)

@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.app
 
 import android.Manifest
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,8 +69,10 @@ import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.files.mac.DownloadActions
 import com.orbynx.orbynx_android.files.mac.DownloadsScreen
 import com.orbynx.orbynx_android.files.mac.FilesActions
+import com.orbynx.orbynx_android.files.mac.IncomingFiles
 import com.orbynx.orbynx_android.files.mac.MacDownload
 import com.orbynx.orbynx_android.files.mac.MacFilesScreen
+import com.orbynx.orbynx_android.files.mac.OfferSheet
 import com.orbynx.orbynx_android.files.mac.summary
 import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
@@ -176,6 +180,13 @@ private fun Context.openOwnNotificationSettings() = openSettings(
 private fun Context.openDownload(address: String) = startFor(Intent(Intent.ACTION_VIEW), address)
 
 private fun Context.shareDownload(address: String) = startFor(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, address.toUri()), address)
+
+/** The phone's own list of downloads, for files that arrived together. */
+private fun Context.openDownloadsApp() = try {
+    startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+} catch (_: ActivityNotFoundException) {
+    Toast.makeText(this, "The files are in Download/Orbynx.", Toast.LENGTH_LONG).show()
+}
 
 /** The other app may read this one file, and only until the user is done with it. */
 private fun Context.startFor(intent: Intent, address: String) {
@@ -291,6 +302,7 @@ private fun OrbynxApp(model: MainViewModel) {
                     // A page that is still below keeps its place, such as how far it was scrolled.
                     pages.SaveableStateProvider(shown.last().toString()) { RoutePage(shown.last(), model, selectedPalette) }
                 }
+                if (!showSplash) OfferQuestion(model)
                 AnimatedVisibility(
                     visible = showSplash,
                     enter = EnterTransition.None,
@@ -301,6 +313,23 @@ private fun OrbynxApp(model: MainViewModel) {
     }
 }
 
+/** Asks about the files that a Mac wants to send, over whatever page is open. */
+@Composable
+private fun OfferQuestion(model: MainViewModel) {
+    val incoming by model.incoming.collectAsStateWithLifecycle()
+    // Closed without an answer: the list of downloads and the notification still ask.
+    var later by rememberSaveable { mutableStateOf(emptyList<Long>()) }
+    val files = incoming.firstOrNull { it.state == IncomingFiles.State.Asking && it.id !in later } ?: return
+    key(files.id) {
+        OfferSheet(
+            files,
+            onAccept = { model.accept(files) },
+            onDecline = { model.remove(files) },
+            onClose = { later = later + files.id },
+        )
+    }
+}
+
 @Composable
 private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette) {
     val context = LocalContext.current
@@ -308,6 +337,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
     val connected by model.connected.collectAsStateWithLifecycle()
     val computers by model.computers.collectAsStateWithLifecycle()
     val downloads by model.downloads.collectAsStateWithLifecycle()
+    val incoming by model.incoming.collectAsStateWithLifecycle()
 
     /** The Mac of a page, or `null` if it is no longer linked. Then the page closes. */
     @Composable
@@ -323,7 +353,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             val access by model.access.collectAsStateWithLifecycle()
             if (!devices.isNullOrEmpty()) AskForNotifications()
             DevicesScreen(
-                devices, connected, computers, identity, access, summary(downloads),
+                devices, connected, computers, identity, access, summary(downloads, incoming),
                 HomeActions(
                     link = model::openScanner,
                     openSettings = { model.open(Route.Settings) },
@@ -340,7 +370,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
                 onStopOrDispose { model.watch(false) }
             }
             MacScreen(
-                mac, mac.id in connected, computers[mac.id], summary(downloads),
+                mac, mac.id in connected, computers[mac.id], summary(downloads, incoming),
                 onOpenFiles = { model.open(Route.MacFiles(mac.id)) },
                 onOpenDownloads = { model.open(Route.Downloads) },
                 onRemove = { model.remove(mac) },
@@ -371,11 +401,13 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             )
         }
         Route.Downloads -> DownloadsScreen(
-            downloads,
+            downloads, incoming,
             DownloadActions(
                 pause = model::pause, resume = model::resume, remove = model::remove, removeFinished = model::removeFinishedDownloads,
                 open = { (it.state as? MacDownload.State.Finished)?.let { file -> context.openDownload(file.address) } },
                 share = { (it.state as? MacDownload.State.Finished)?.let { file -> context.shareDownload(file.address) } },
+                accept = model::accept, dismiss = model::remove,
+                openIncoming = { (it.state as? IncomingFiles.State.Finished)?.address?.let(context::openDownload) ?: context.openDownloadsApp() },
             ),
             onClose = model::goBack,
         )
@@ -384,10 +416,11 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             val identity by model.identity.collectAsStateWithLifecycle()
             val access by model.access.collectAsStateWithLifecycle()
             val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
+            val asksBeforeFiles by model.asksBeforeFiles.collectAsStateWithLifecycle()
             val allowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess)
             val allowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess)
             SettingsScreen(
-                phoneName, identity, access, staysUnlocked, palette.name,
+                phoneName, identity, access, staysUnlocked, asksBeforeFiles, palette.name,
                 SettingsActions(
                     allow = {
                         when (it) {
@@ -402,7 +435,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
                     openAppInfo = { context.openAppInfo() },
                     openBattery = { context.openBatterySettings() },
                     openOwnNotifications = { context.openOwnNotificationSettings() },
-                    stayUnlocked = model::stayUnlocked,
+                    stayUnlocked = model::stayUnlocked, askBeforeFiles = model::askBeforeFiles,
                     openThemes = { model.open(Route.Themes) },
                 ),
                 onClose = model::goBack,
