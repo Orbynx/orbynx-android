@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.MediaStore.Downloads
+import androidx.core.content.edit
 import com.google.protobuf.ByteString
 import java.io.FileOutputStream
 import java.io.IOException
@@ -125,6 +126,15 @@ class PhoneDownloads(context: Context) : DownloadStorage {
         /** A phone without any room stops working well. */
         const val RESERVE = 50_000_000L
     }
+}
+
+/** Kept in the app's preferences. Off at first: both users approved the link already. */
+class SavedOfferChoice(context: Context) : MacOffers.Saved {
+    private val preferences = context.getSharedPreferences("offers", Context.MODE_PRIVATE)
+
+    override var asksFirst: Boolean
+        get() = preferences.getBoolean("asks-first", false)
+        set(value) = preferences.edit { putBoolean("asks-first", value) }
 }
 
 /**

@@ -48,6 +48,39 @@ val MacDownload.words: String
         is MacDownload.State.Failed -> state.message
     }
 
+/** What a notification or row says about files that a Mac sends. */
+val IncomingFiles.headline: String
+    get() = when (val state = state) {
+        IncomingFiles.State.Asking -> "$mac wants to send ${files(count)}"
+        IncomingFiles.State.Running, IncomingFiles.State.Waiting -> "Receiving $names"
+        // Some can be here, so it names one only if there is no other.
+        is IncomingFiles.State.Failed -> if (count == 1) "$title didn't arrive" else "Files from $mac didn't arrive"
+        is IncomingFiles.State.Finished -> if (state.skipped == 0) "Received $names" else "${files(saved)} from $mac"
+    }
+
+/** Not how many more: the title can be a folder with all of them. */
+private val IncomingFiles.names get() = if (count > 1) "$title and more" else title
+
+private val IncomingFiles.origin get() = if (count > 1) "${files(count)} from $mac" else "From $mac"
+
+val IncomingFiles.detail: String
+    get() = when (val state = state) {
+        IncomingFiles.State.Asking -> "$names · ${fileSize(size)}"
+        IncomingFiles.State.Waiting -> if (received > 0) "Waiting for your Mac · ${fileSize(received)} of ${fileSize(size)}" else "Waiting for your Mac"
+        IncomingFiles.State.Running ->
+            "${fileSize(received)} of ${fileSize(size)}" + (if (bytesPerSecond > 0) " · ${fileSize(bytesPerSecond)}/s" else "") + " · $origin"
+        is IncomingFiles.State.Failed -> state.message + if (saved > 0) " ${files(saved)} arrived before that." else ""
+        is IncomingFiles.State.Finished ->
+            if (state.skipped > 0) "In Download/Orbynx. Your Mac couldn't read ${files(state.skipped)}." else "$origin · ${fileSize(size)} · In Download/Orbynx"
+    }
+
+/** What all of them are doing. `null` without any. */
+fun summary(downloads: List<MacDownload>, incoming: List<IncomingFiles>): String? {
+    if (incoming.any { it.state == IncomingFiles.State.Asking }) return "Your Mac sends files"
+    if (incoming.any { !it.isOver }) return "Receiving files"
+    return summary(downloads) ?: if (incoming.any { it.state is IncomingFiles.State.Failed }) "Files didn't arrive" else incoming.sumOf { it.saved }.let { if (it > 0) "${files(it)} here" else null }
+}
+
 /** What all of them are doing. `null` without any. */
 fun summary(downloads: List<MacDownload>): String? {
     val open = downloads.count { !it.isOver }

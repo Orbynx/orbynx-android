@@ -30,6 +30,30 @@ class MacFileTextTest {
         assertEquals("why", download(State.Failed("why")).words)
     }
 
+    @Test fun whatAMacSends() {
+        val files = IncomingFiles(1, "mac", "Studio", "a.jpg", 3, 10_000_000)
+        assertEquals("Studio wants to send 3 files" to "a.jpg and more · 10 MB", files.headline to files.detail)
+        assertEquals("Studio wants to send 1 file" to "a.jpg · 10 MB", files.copy(count = 1).run { headline to detail })
+        val running = files.copy(state = IncomingFiles.State.Running, received = 5_000_000, bytesPerSecond = 2_000_000)
+        assertEquals("Receiving a.jpg and more" to "5 MB of 10 MB · 2 MB/s · 3 files from Studio", running.headline to running.detail)
+        assertEquals("Receiving a.jpg" to "5 MB of 10 MB · 2 MB/s · From Studio", running.copy(count = 1).run { headline to detail })
+        assertEquals("Waiting for your Mac · 5 MB of 10 MB", running.copy(state = IncomingFiles.State.Waiting).detail)
+        val done = files.copy(state = IncomingFiles.State.Finished(1, null), saved = 2)
+        assertEquals("2 files from Studio" to "In Download/Orbynx. Your Mac couldn't read 1 file.", done.headline to done.detail)
+        val all = files.copy(state = IncomingFiles.State.Finished(0, null), saved = 3)
+        assertEquals("Received a.jpg and more" to "3 files from Studio · 10 MB · In Download/Orbynx", all.headline to all.detail)
+        assertEquals("Received a.jpg" to "From Studio · 10 MB · In Download/Orbynx", all.copy(count = 1, saved = 1).run { headline to detail })
+        val failed = done.copy(state = IncomingFiles.State.Failed("Why."))
+        assertEquals("Files from Studio didn't arrive" to "Why. 2 files arrived before that.", failed.headline to failed.detail)
+        assertEquals("a.jpg didn't arrive" to "Why.", failed.copy(count = 1, saved = 0).run { headline to detail })
+
+        assertNull(summary(emptyList(), emptyList()))
+        assertEquals("Your Mac sends files", summary(emptyList(), listOf(running, files)))
+        assertEquals("Receiving files", summary(emptyList(), listOf(done, running)))
+        assertEquals("2 files here", summary(emptyList(), listOf(done)))
+        assertEquals("1 paused", summary(listOf(download(State.Paused)), listOf(done)))
+    }
+
     @Test fun whatAllOfThemAreDoing() {
         val finished = download(State.Finished("x"))
         assertNull(summary(emptyList()))
