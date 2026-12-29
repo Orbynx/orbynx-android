@@ -1,7 +1,5 @@
 package com.orbynx.orbynx_android.files
 
-import com.google.protobuf.UnsafeByteOperations
-import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.cursorOrNull
 import com.orbynx.orbynx_android.communication.filesMessage
@@ -14,12 +12,7 @@ import com.orbynx.protocol.FileListFailure.Reason
 import com.orbynx.protocol.FileListRequest
 import com.orbynx.protocol.PageRequest
 import com.orbynx.protocol.PeerMessage
-import com.orbynx.protocol.fileData
-import com.orbynx.protocol.fileDownloadFailure
-import com.orbynx.protocol.fileEnd
 import com.orbynx.protocol.fileEntry
-import com.orbynx.protocol.fileStart
-import com.orbynx.protocol.peerMessage
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -28,13 +21,7 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.FileTime
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
 
 /**
  * Lists the folders of this phone's shared storage, one page at a time, and
@@ -67,75 +54,36 @@ class PhoneFiles(
      * The whole answer to a [FileDownloadRequest], read while it is collected.
      * It never fails: the last message is `fileEnd` or `downloadFailed`.
      */
-    fun read(request: FileDownloadRequest): Flow<PeerMessage> = flow {
-        try {
+    fun read(request: FileDownloadRequest): Flow<PeerMessage> = fileAnswer(request.id) {
+        val file = try {
             if (!isAllowed()) throw Failure(Reason.REASON_NO_ACCESS)
-            sendContent(request)
-            emit(peerMessage { fileEnd = fileEnd { id = request.id } })
+            locate(request.path)
         } catch (e: Failure) {
-            emit(downloadFailed(request.id, downloadReason(e.reason)))
-        } catch (_: Changed) {
-            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_CHANGED))
-        } catch (_: IOException) {
-            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_UNREADABLE))
-        } catch (_: SecurityException) {
-            emit(downloadFailed(request.id, FileDownloadFailure.Reason.REASON_UNREADABLE))
+            throw FileUnavailable(downloadReason(e.reason))
         }
-        // Reads a little ahead, so that the network never waits for the disk.
-    }.buffer(READ_AHEAD).flowOn(Dispatchers.IO)
-
-    private suspend fun FlowCollector<PeerMessage>.sendContent(request: FileDownloadRequest) {
-        val file = locate(request.path)
-        if (!file.isFile) throw Failure(Reason.REASON_NOT_FOUND)
-        FileChannel.open(file.toPath(), StandardOpenOption.READ).use { source ->
-            val version = Version(file)
-            if (request.offset !in 0..version.size) throw Changed()
-            val start = fileStart {
-                id = request.id
-                size = version.size
-                modified = maxOf(0, version.modified.toMillis() / 1000)
-            }
-            emit(peerMessage { fileStart = start })
-            var position = request.offset
-            while (position < version.size) {
-                val bytes = ByteBuffer.allocate(minOf(FileLimits.CHUNK_LENGTH.toLong(), version.size - position).toInt())
-                while (bytes.hasRemaining()) {
-                    val count = source.read(bytes, position)
-                    if (count < 0) throw Changed()
-                    position += count
-                }
-                val part = fileData {
-                    id = request.id
-                    content = UnsafeByteOperations.unsafeWrap(bytes.array()) // Not copied: nothing writes to it any more.
-                }
-                emit(peerMessage { fileData = part })
-            }
-            // Otherwise the Mac could have one half of the old file and one of the new.
-            if (!file.isFile || Version(file) != version) throw Changed()
-        }
+        if (!file.isFile) throw FileUnavailable(FileDownloadFailure.Reason.REASON_NOT_FOUND)
+        Content(file).use { sendContent(it, request) }
     }
 
-    private data class Version(val size: Long, val modified: FileTime) {
-        constructor(file: File) : this(Files.readAttributes(file.toPath(), BasicFileAttributes::class.java))
-        constructor(attributes: BasicFileAttributes) : this(attributes.size(), attributes.lastModifiedTime())
+    /** The version is that of the path: a file that was replaced has changed too. */
+    private class Content(private val file: File) : FileContent {
+        private val channel = FileChannel.open(file.toPath(), StandardOpenOption.READ)
+
+        override fun version(): FileVersion {
+            if (!file.isFile) throw FileChanged()
+            return Files.readAttributes(file.toPath(), BasicFileAttributes::class.java).let { FileVersion(it.size(), it.lastModifiedTime()) }
+        }
+
+        override fun read(bytes: ByteBuffer, position: Long) = channel.read(bytes, position)
+        override fun close() = channel.close()
     }
 
     private class Failure(val reason: Reason) : Exception()
-
-    /** The file is not the one it was when it was opened, or when the Mac got the first part. */
-    private class Changed : Exception()
 
     private fun downloadReason(reason: Reason) = when (reason) {
         Reason.REASON_NO_ACCESS -> FileDownloadFailure.Reason.REASON_NO_ACCESS
         Reason.REASON_NOT_FOUND -> FileDownloadFailure.Reason.REASON_NOT_FOUND
         else -> FileDownloadFailure.Reason.REASON_UNREADABLE
-    }
-
-    private fun downloadFailed(request: Int, why: FileDownloadFailure.Reason): PeerMessage = peerMessage {
-        downloadFailed = fileDownloadFailure {
-            id = request
-            reason = why
-        }
     }
 
     /** The path comes from the network. It must never reach the app's own files, such as the identity key. */
@@ -187,11 +135,6 @@ class PhoneFiles(
     }
 
     private fun visibleNames(folder: File): List<String>? = folder.list()?.filter { !it.startsWith('.') }
-
-    private companion object {
-        /** In chunks. */
-        const val READ_AHEAD = 4
-    }
 
     /** Where an entry belongs in its folder. Written as text, it is the cursor of a page. */
     private class Position(val isFile: Boolean, val name: String) : Comparable<Position> {
