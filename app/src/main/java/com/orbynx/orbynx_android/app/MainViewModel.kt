@@ -171,6 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun remove(mac: TrustedMac) {
         browsers.remove(mac.id)
         app.downloads.forget(mac.id)
+        app.offers.forget(mac.id)
         viewModelScope.launch { app.sessions.unlink(mac.id) }
     }
 

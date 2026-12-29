@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.MediaStore.Downloads
 import android.view.Display
 import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -43,6 +44,7 @@ import com.orbynx.orbynx_android.communication.mirrorEndedMessage
 import com.orbynx.orbynx_android.communication.mirrorFrameReceived
 import com.orbynx.orbynx_android.communication.mirrorStarted
 import com.orbynx.orbynx_android.communication.mirrorStopped
+import com.orbynx.orbynx_android.communication.offerEnd
 import com.orbynx.orbynx_android.communication.pageRequest
 import com.orbynx.orbynx_android.communication.pressNotification
 import com.orbynx.orbynx_android.communication.subscribed
@@ -59,11 +61,14 @@ import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.MirrorVideo
+import com.orbynx.protocol.OfferEnded
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhoneNotification
 import com.orbynx.protocol.PressKey
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TouchScreen
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.fileOffer
 import com.orbynx.protocol.peerMessage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -98,8 +103,9 @@ class ForegroundServiceDeviceTest {
     private fun foregroundServices() = app.getSystemService(ActivityManager::class.java)
         .getRunningServices(Int.MAX_VALUE).filter { it.foreground }.map { it.service.shortClassName }.toSet()
 
+    /** Android adds one without a title when it groups several quiet ones. */
     private fun notificationTitles() = app.getSystemService(NotificationManager::class.java)
-        .activeNotifications.map { it.notification.extras.getString(Notification.EXTRA_TITLE) }
+        .activeNotifications.mapNotNull { it.notification.extras.getString(Notification.EXTRA_TITLE) }
 
     private suspend fun waitUntil(condition: () -> Boolean) {
         while (!condition()) delay(50)
@@ -178,6 +184,58 @@ class ForegroundServiceDeviceTest {
         } finally {
             app.downloads.forget(mac.id)
         }
+        channel.send(subscribed())
+    }
+
+    /** With the app closed: this Mac sends files. The user declines the first ones, and the others come without a question. */
+    private suspend fun takeOffer(channel: SecureChannel) {
+        channel.send(subscribed(Subscribe.Topic.TOPIC_OFFERS))
+        assertTrue(channel.receive(5_000).hasOfferReady())
+        suspend fun offer(offer: Long) = channel.send(peerMessage { offerFiles = fileOffer { id = offer; files = 2; size = 2_000_010; title = "Orbynx test" } })
+        suspend fun press(title: String, button: String) {
+            waitUntil { title in notificationTitles() }
+            app.getSystemService(NotificationManager::class.java).activeNotifications
+                .single { it.notification.extras.getString(Notification.EXTRA_TITLE) == title }
+                .notification.actions.single { it.title == button }.actionIntent.send()
+        }
+        val question = "Test Mac wants to send 2 files"
+        val asked = app.offers.asksFirst.value
+        app.offers.askFirst(true)
+        try {
+            offer(1)
+            press(question, "Decline")
+        } finally {
+            app.offers.askFirst(asked)
+        }
+        assertEquals(peerMessage { offerEnded = offerEnd(1, OfferEnded.Reason.REASON_DECLINED) }, channel.receive(5_000))
+        waitUntil { question !in notificationTitles() }
+
+        // Without the question, as it is at first.
+        app.offers.askFirst(false)
+        offer(2)
+        val content = mapOf("Orbynx test/a.bin" to Random(3).nextBytes(2_000_000), "Orbynx test/b.txt" to ByteArray(10) { 65 })
+        try {
+            for ((index, file) in content.entries.withIndex()) {
+                val request = channel.receive(5_000).downloadFile
+                assertEquals(2L to index + 1, request.offered.offer to request.offered.number)
+                channel.send(peerMessage { fileStart = fileStart(request.id, file.value.size.toLong(), 1).copy { path = file.key } })
+                if (index == 0) {
+                    waitUntil { "Receiving Orbynx test and more" in notificationTitles() }
+                    waitUntil { holdsWakeLock() }
+                }
+                for (part in file.value.asList().chunked(60_000)) channel.send(peerMessage { fileData = fileData(request.id, part.toByteArray()) })
+                channel.send(fileEnded(request.id))
+            }
+            assertEquals(peerMessage { offerEnded = offerEnd(2, OfferEnded.Reason.REASON_COMPLETE) }, channel.receive(5_000))
+            waitUntil { "Received Orbynx test and more" in notificationTitles() }
+            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Orbynx")
+            for ((path, bytes) in content) assertTrue(path, bytes.contentEquals(File(folder, path).readBytes()))
+        } finally {
+            app.offers.askFirst(asked)
+            app.offers.forget(mac.id)
+            app.contentResolver.delete(Downloads.EXTERNAL_CONTENT_URI, "${Downloads.RELATIVE_PATH} = ?", arrayOf("Download/Orbynx/Orbynx test/"))
+        }
+        waitUntil { notificationTitles().none { it == "Received Orbynx test and more" } }
         channel.send(subscribed())
     }
 
@@ -433,6 +491,7 @@ class ForegroundServiceDeviceTest {
                 else assertEquals(fileListFailure(7, FileListFailure.Reason.REASON_NO_ACCESS), answer.filesFailed)
                 download(channel)
                 loadFromMac(channel)
+                takeOffer(channel)
                 useNotifications(channel)
                 showScreen(channel)
                 controlPhone(channel)

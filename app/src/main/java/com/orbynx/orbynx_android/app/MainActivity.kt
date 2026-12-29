@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val bars = if (palette.isDark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
-        if (savedInstanceState == null) openDebugCode(intent)
+        if (savedInstanceState == null) follow(intent)
         setContent { OrbynxApp(model) }
         lifecycleScope.launch { model.palette.collect(::applyToWindow) }
         // They go on when the app is closed, but only an app on screen may start them.
@@ -120,6 +120,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        follow(intent)
+    }
+
+    private fun follow(intent: Intent) {
+        if (intent.action == ACTION_SHOW_DOWNLOADS) model.open(Route.Downloads)
         openDebugCode(intent)
     }
 
@@ -132,6 +137,11 @@ class MainActivity : ComponentActivity() {
         val code = intent.getStringExtra("code") ?: return
         model.openScanner()
         model.onScanned(code)
+    }
+
+    companion object {
+        /** For a notification about files from a Mac. */
+        const val ACTION_SHOW_DOWNLOADS = "com.orbynx.orbynx_android.SHOW_DOWNLOADS"
     }
 }
 

@@ -4,6 +4,7 @@ import com.orbynx.orbynx_android.calls.PhoneCalls
 import com.orbynx.orbynx_android.clipboard.PhoneClipboard
 import com.orbynx.orbynx_android.communication.callStateMessage
 import com.orbynx.orbynx_android.communication.controlStateMessage
+import com.orbynx.orbynx_android.communication.offerReadyMessage
 import com.orbynx.orbynx_android.communication.watchComputerMessage
 import com.orbynx.orbynx_android.control.PhoneControl
 import com.orbynx.orbynx_android.control.StayUnlocked
@@ -11,6 +12,7 @@ import com.orbynx.orbynx_android.devices.session.MacSessions
 import com.orbynx.orbynx_android.devices.session.PhoneAnnouncer
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.files.mac.MacDownloads
+import com.orbynx.orbynx_android.files.mac.MacOffers
 import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
@@ -153,6 +155,26 @@ class ComputerService(
         launch { sessions.sendRequests() }
         launch { downloads.isRunning.collectLatest { if (it) stayAwake() } }
         withContext(Dispatchers.IO) { downloads.run() }
+    }
+}
+
+/**
+ * Takes the files that connected Macs send, and shows how far they are. [ComputerService] sends the requests for them.
+ */
+class OfferService(
+    private val sessions: MacSessions,
+    private val offers: MacOffers,
+    private val notifications: OfferNotifications,
+    /** Keeps the phone from sleeping until cancelled. */
+    private val stayAwake: suspend () -> Unit,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        // Tells Macs that this version can do it. An older one would end the session when it is offered files.
+        launch { sessions.publish(mapOf(Subscribe.Topic.TOPIC_OFFERS to flowOf(offerReadyMessage()))) }
+        launch { offers.isRunning.collectLatest { if (it) stayAwake() } }
+        launch(Dispatchers.Default) { notifications.follow(offers.all) }
+        launch(Dispatchers.IO) { offers.run(sessions.connected) }
+        sessions.answerOffers { withContext(Dispatchers.IO) { offers.receive(it) } }
     }
 }
 

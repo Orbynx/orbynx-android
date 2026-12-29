@@ -61,6 +61,7 @@ class ForegroundService : Service() {
         PhotoService(app.sessions, app.photos),
         TransferService(app.sessions, app.files, ::stayAwake),
         ComputerService(app.sessions, app.downloads, app.isMacWatched, ::stayAwake),
+        OfferService(app.sessions, app.offers, OfferNotifications(this), ::stayAwake),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
         CallService(app.sessions, app.calls),
@@ -72,7 +73,11 @@ class ForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        if (intent?.action == ACTION_STOP_MIRRORING) mirror.stop()
+        when (intent?.action) {
+            ACTION_STOP_MIRRORING -> mirror.stop()
+            ACTION_ACCEPT_OFFER -> app.offers.accept(intent.getLongExtra(EXTRA_OFFER, 0))
+            ACTION_REMOVE_OFFER -> app.offers.remove(intent.getLongExtra(EXTRA_OFFER, 0))
+        }
         try {
             showNotification()
         } catch (_: ForegroundServiceStartNotAllowedException) {
@@ -109,7 +114,7 @@ class ForegroundService : Service() {
 
     private suspend fun followStatus() =
         combine(
-            app.devices.devices, app.sessions.connected, combine(app.sessions.isSending, app.downloads.isRunning, ::Pair), mirror.watcher,
+            app.devices.devices, app.sessions.connected, combine(app.sessions.isSending, app.downloads.isRunning, app.offers.isRunning) { sends, loads, takes -> sends to (loads || takes) }, mirror.watcher,
             app.control.isAllowed,
         ) { macs, connected, (isSending, isReceiving), watcher, canControl ->
             connectionStatus(macs.filter { it.id in connected }.map { it.name }, isSending, watcher, canControl, isReceiving)
@@ -217,6 +222,10 @@ class ForegroundService : Service() {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP_MIRRORING = "com.orbynx.orbynx_android.STOP_MIRRORING"
+        /** With [EXTRA_OFFER], the id of files that a Mac sends. */
+        const val ACTION_ACCEPT_OFFER = "com.orbynx.orbynx_android.ACCEPT_OFFER"
+        const val ACTION_REMOVE_OFFER = "com.orbynx.orbynx_android.REMOVE_OFFER"
+        const val EXTRA_OFFER = "offer"
 
         /**
          * Starts it. If it runs already, it goes on and only shows its

@@ -29,7 +29,9 @@ import com.orbynx.orbynx_android.devices.storage.DeviceDatabase
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.files.PhoneFiles
 import com.orbynx.orbynx_android.files.mac.MacDownloads
+import com.orbynx.orbynx_android.files.mac.MacOffers
 import com.orbynx.orbynx_android.files.mac.PhoneDownloads
+import com.orbynx.orbynx_android.files.mac.SavedOfferChoice
 import com.orbynx.orbynx_android.messages.PhoneTexts
 import com.orbynx.orbynx_android.messages.SavedReadMarks
 import com.orbynx.orbynx_android.messages.SystemTexts
@@ -111,7 +113,10 @@ class OrbynxApplication : Application() {
     /** Whether the page of a Mac is on this phone's screen. */
     val isMacWatched = MutableStateFlow(false)
     /** What this phone's user downloads from their Macs. */
-    val downloads by lazy { MacDownloads(sessions::download, sessions.answering, PhoneDownloads(this)) }
+    val downloads by lazy { MacDownloads(sessions::download, sessions.answering, storedDownloads) }
+    /** What Macs send to this phone. */
+    val offers by lazy { MacOffers(storedDownloads, SavedOfferChoice(this)) }
+    private val storedDownloads by lazy { PhoneDownloads(this) }
     val announcer by lazy {
         PhoneAnnouncer(
             devices.devices, { identity.loadOrCreate().fingerprint }, sessions::answer, LocalNetwork.changes(this),
