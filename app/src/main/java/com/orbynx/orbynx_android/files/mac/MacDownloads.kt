@@ -5,6 +5,7 @@ import com.orbynx.orbynx_android.communication.displayName
 import com.orbynx.orbynx_android.devices.session.FileReceiver
 import com.orbynx.orbynx_android.devices.session.MacFileError
 import com.orbynx.protocol.FileEntry
+import com.orbynx.protocol.FileStart
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -235,9 +236,10 @@ class MacDownloads(
             show()
         }
 
-        @Synchronized override fun start(size: Long, modified: Long) {
+        @Synchronized override fun start(file: FileStart) {
             if (isClosed) return
-            val version = size to modified
+            val size = file.size
+            val version = size to file.modified
             if (part.received > 0 && part.version != version) throw MacFileError.Changed()
             part.version = version
             if (!storage.hasRoom(size - part.received)) throw MacFileError.NoRoom()

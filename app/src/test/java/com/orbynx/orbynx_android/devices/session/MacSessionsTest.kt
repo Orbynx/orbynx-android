@@ -38,6 +38,7 @@ import com.orbynx.orbynx_android.communication.mirrorStarted
 import com.orbynx.orbynx_android.communication.mirrorStopped
 import com.orbynx.orbynx_android.communication.notificationImage
 import com.orbynx.orbynx_android.communication.notificationResult
+import com.orbynx.orbynx_android.communication.offerEnd
 import com.orbynx.orbynx_android.communication.pageRequest
 import com.orbynx.orbynx_android.communication.pairRequested
 import com.orbynx.orbynx_android.communication.photoList
@@ -63,6 +64,8 @@ import com.orbynx.protocol.CallAction
 import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.FileStart
+import com.orbynx.protocol.OfferEnded
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PhotoListRequest
@@ -71,8 +74,11 @@ import com.orbynx.protocol.ScreenTime
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.copy
+import com.orbynx.protocol.fileOffer
+import com.orbynx.protocol.withdrawOffer
 import com.orbynx.protocol.peerMessage
 import com.orbynx.protocol.pressKey
+import com.google.protobuf.ByteString
 import java.net.Socket
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -255,6 +261,81 @@ class MacSessionsTest {
         channel.says(peerMessage { computerState = COMPUTER.copy { processorLoad = 101 } })
         job.join()
         assertTrue(sessions.computers.value.isEmpty())
+    }
+
+    // What it offers
+
+    private fun offered(id: Long, count: Int = 2) = peerMessage { offerFiles = fileOffer { this.id = id; files = count; size = 10; title = "a.jpg" } }
+
+    @Test fun anOfferIsTakenAndAnswered() = test {
+        backgroundScope.launch { sessions.sendRequests() }
+        backgroundScope.launch {
+            sessions.answerOffers {
+                assertEquals(listOf("mac-1", "Studio"), listOf(it.macId, it.mac))
+                it.load(1, 0, object : FileReceiver {
+                    override fun start(file: FileStart) = assertEquals("a.jpg", file.path)
+                    override fun write(content: ByteString) = Unit
+                })
+                offerEnd(it.offer.id, OfferEnded.Reason.REASON_COMPLETE, skipped = 1)
+            }
+        }
+        val (channel, job) = connect()
+        channel.says(offered(9))
+        runCurrent()
+        val request = channel.sent.value.last().downloadFile
+        assertEquals(9L to 1, request.offered.offer to request.offered.number)
+        channel.says(PING)
+        channel.says(peerMessage { fileStart = fileStart(request.id, 1, 1).copy { path = "a.jpg" } })
+        channel.says(peerMessage { fileData = fileData(request.id, ByteArray(1)) })
+        channel.says(fileEnded(request.id))
+        runCurrent()
+        assertEquals(listOf(PONG, peerMessage { offerEnded = offerEnd(9, OfferEnded.Reason.REASON_COMPLETE, 1) }), channel.sent.value.takeLast(2))
+        channel.hangsUp()
+        job.join()
+    }
+
+    @Test fun anOfferCanBeTakenBackOrReplaced() = test {
+        val seen = mutableListOf<MacOffer>()
+        val open = mutableListOf<Long>()
+        backgroundScope.launch {
+            sessions.answerOffers {
+                seen += it
+                open += it.offer.id
+                try {
+                    awaitCancellation()
+                } finally {
+                    open -= it.offer.id
+                }
+            }
+        }
+        val (channel, job) = connect()
+        channel.says(offered(1))
+        channel.says(peerMessage { withdrawOffer = withdrawOffer { id = 7 } })
+        runCurrent()
+        assertEquals("another one was taken back", listOf(1L), open)
+        channel.says(peerMessage { withdrawOffer = withdrawOffer { id = 1 } })
+        runCurrent()
+        assertTrue(open.isEmpty() && seen.single().isWithdrawn)
+        channel.says(offered(2))
+        runCurrent()
+        channel.says(offered(3))
+        runCurrent()
+        assertEquals(listOf(3L), open)
+        assertEquals(listOf(true, true, false), seen.map { it.isWithdrawn })
+        channel.hangsUp()
+        job.join()
+        runCurrent()
+        assertTrue(open.isEmpty())
+        assertFalse("it can come again", seen.last().isWithdrawn)
+    }
+
+    @Test fun anOfferOutsideTheContractEndsTheSession() = test {
+        for (offer in listOf(offered(0), offered(-1), offered(1, 0), offered(1, 100_001))) {
+            val (channel, job) = connect()
+            channel.says(offer)
+            job.join()
+            assertTrue(connected().isEmpty())
+        }
     }
 
     // While it is open

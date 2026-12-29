@@ -3,16 +3,20 @@ package com.orbynx.orbynx_android.devices.session
 import com.google.protobuf.ByteString
 import com.orbynx.orbynx_android.communication.FileLimits
 import com.orbynx.orbynx_android.communication.Page
+import com.orbynx.orbynx_android.communication.isValidOffered
 import com.orbynx.orbynx_android.communication.pageOrNull
 import com.orbynx.protocol.FileDownloadFailure
+import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.FileStart
 import com.orbynx.protocol.PageRequest
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PeerMessage.ContentCase
 import com.orbynx.protocol.cancelDownload
 import com.orbynx.protocol.fileDownloadRequest
 import com.orbynx.protocol.fileListRequest
+import com.orbynx.protocol.offeredFile
 import com.orbynx.protocol.peerMessage
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -41,7 +45,7 @@ sealed class MacFileError(message: String) : Exception(message) {
 interface FileReceiver {
     /** The file as it is on the Mac now. The content from the offset on follows. */
     @Throws(IOException::class, MacFileError::class)
-    fun start(size: Long, modified: Long)
+    fun start(file: FileStart)
 
     @Throws(IOException::class)
     fun write(content: ByteString)
@@ -49,11 +53,11 @@ interface FileReceiver {
 
 /**
  * What this phone asks one Mac for in one session: the folders and files that
- * it shares. It checks that each file gets exactly the bytes that were
+ * it shares, and the files that it offers. It checks that each file gets exactly the bytes that were
  * announced.
  */
 internal class MacRequests {
-    private class Download(val offset: Long, val receiver: FileReceiver) {
+    private class Download(val offset: Long, val isOffered: Boolean, val receiver: FileReceiver) {
         val end = CompletableDeferred<Unit>()
         /** `null` until the Mac told the size. */
         @Volatile var size: Long? = null
@@ -110,17 +114,33 @@ internal class MacRequests {
 
     suspend fun download(path: String, offset: Long, receiver: FileReceiver) {
         checkAllowed()
+        load(Download(offset, isOffered = false, receiver)) { id ->
+            fileDownloadRequest {
+                this.id = id
+                this.path = path
+                this.offset = offset
+            }
+        }
+    }
+
+    /** Loads one file of an offer. A Mac that made one knows this request. */
+    suspend fun collect(offer: Long, number: Int, offset: Long, receiver: FileReceiver) =
+        load(Download(offset, isOffered = true, receiver)) { id ->
+            fileDownloadRequest {
+                this.id = id
+                this.offset = offset
+                offered = offeredFile {
+                    this.offer = offer
+                    this.number = number
+                }
+            }
+        }
+
+    private suspend fun load(download: Download, request: (id: Int) -> FileDownloadRequest) {
         val id = lastId.incrementAndGet()
-        val download = Download(offset, receiver)
         downloads[id] = download
         try {
-            ask(peerMessage {
-                downloadFile = fileDownloadRequest {
-                    this.id = id
-                    this.path = path
-                    this.offset = offset
-                }
-            })
+            ask(peerMessage { downloadFile = request(id) })
             while (true) {
                 val parts = download.parts
                 if (withTimeoutOrNull(STALL_MILLIS) { download.end.await() } != null) return
@@ -158,11 +178,12 @@ internal class MacRequests {
                 answer.completeExceptionally(message.filesFailed.reason.error)
             }
             ContentCase.FILE_START -> {
-                val (id, size, modified) = message.fileStart.let { Triple(it.id, it.size, it.modified) }
-                val download = downloads[id] ?: return wasAsked(id)
-                if (download.size != null || size < download.offset || modified < 0) return false
-                download.size = size
-                write(download) { start(size, modified) }
+                val file = message.fileStart
+                val download = downloads[file.id] ?: return wasAsked(file.id)
+                if (download.size != null || file.size < download.offset || file.modified < 0) return false
+                if (download.isOffered && !file.isValidOffered) return false
+                download.size = file.size
+                write(download) { start(file) }
             }
             ContentCase.FILE_DATA -> {
                 val (id, content) = message.fileData.let { it.id to it.content }

@@ -16,7 +16,10 @@ import com.orbynx.orbynx_android.communication.pageRequest
 import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
+import com.orbynx.protocol.FileStart
 import com.orbynx.protocol.PeerMessage
+import com.orbynx.protocol.copy
+import com.orbynx.protocol.offeredFile
 import com.orbynx.protocol.peerMessage
 import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,9 +44,9 @@ class MacRequestsTest {
         val content = StringBuilder()
         var started: Pair<Long, Long>? = null
 
-        override fun start(size: Long, modified: Long) {
+        override fun start(file: FileStart) {
             if (failsAt == 0) throw failure
-            started = size to modified
+            started = file.size to file.modified
         }
 
         override fun write(content: ByteString) {
@@ -65,6 +68,30 @@ class MacRequestsTest {
 
     private fun TestScope.download(receiver: Receiver, offset: Long = 0) =
         async { outcome { requests.download("Work/a", offset, receiver) } }.also { runCurrent() }
+
+    @Test fun anOfferedFileNeedsNoSharedFolders() = runTest {
+        val requests = MacRequests() // This Mac never said how it is.
+        val receiver = Receiver()
+        val file = async { outcome { requests.collect(9, 2, 1, receiver) } }
+        runCurrent()
+        val asked = peerMessage { downloadFile = fileDownloadRequest(1, "", 1).copy { offered = offeredFile { offer = 9; number = 2 } } }
+        assertEquals(asked, requests.outgoing.tryReceive().getOrNull())
+        assertTrue(requests.handle(peerMessage { fileStart = fileStart(1, 3, 5).copy { path = "Trip/a.jpg" } }))
+        assertTrue(requests.handle(data(1, "bc")))
+        assertTrue(requests.handle(fileEnded(1)))
+        assertEquals(Unit, file.await())
+        assertEquals("bc", receiver.content.toString())
+    }
+
+    @Test fun anOfferedFileMustHaveAPath() = runTest {
+        for ((path, isValid) in listOf("" to false, "a" to true, "ü".repeat(2_048) to true, "ü".repeat(2_048) + "a" to false)) {
+            val requests = MacRequests()
+            val file = async { outcome { requests.collect(9, 1, 0, Receiver()) } }
+            runCurrent()
+            assertEquals(isValid, requests.handle(peerMessage { fileStart = fileStart(1, 3, 5).copy { this.path = path } }))
+            file.cancel()
+        }
+    }
 
     @Test fun aFolderIsAnswered() = runTest {
         val entries = Page(listOf(fileEntry("a", FileEntry.Kind.KIND_FILE, 1, 2)), null, 1)

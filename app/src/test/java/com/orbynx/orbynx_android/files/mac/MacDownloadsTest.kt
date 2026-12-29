@@ -2,6 +2,7 @@ package com.orbynx.orbynx_android.files.mac
 
 import com.google.protobuf.ByteString
 import com.orbynx.orbynx_android.communication.fileEntry
+import com.orbynx.orbynx_android.communication.fileStart
 import com.orbynx.orbynx_android.devices.session.FileReceiver
 import com.orbynx.orbynx_android.devices.session.MacFileError
 import com.orbynx.orbynx_android.files.mac.MacDownload.State
@@ -38,7 +39,7 @@ class MacDownloadsTest {
     )
 
     private fun FileReceiver.sends(text: String, offset: Long, modified: Long = 1) {
-        start(text.length.toLong(), modified)
+        start(fileStart(1, text.length.toLong(), modified))
         for (character in text.drop(offset.toInt())) write(ByteString.copyFromUtf8("$character"))
     }
 
@@ -75,7 +76,7 @@ class MacDownloadsTest {
 
     @Test fun aLostConnectionGoesOnWhereItStopped() = test {
         mac = { _, _, receiver ->
-            receiver.start(6, 1)
+            receiver.start(fileStart(1, 6, 1))
             receiver.write(ByteString.copyFromUtf8("abc"))
             answering.value = emptySet()
             throw MacFileError.Disconnected()
@@ -101,7 +102,7 @@ class MacDownloadsTest {
 
     @Test fun pausingAndResuming() = test {
         mac = { _, _, receiver ->
-            receiver.start(6, 1)
+            receiver.start(fileStart(1, 6, 1))
             receiver.write(ByteString.copyFromUtf8("ab"))
             try {
                 awaitCancellation()
@@ -128,7 +129,7 @@ class MacDownloadsTest {
 
     @Test fun aFileThatChangedStartsOver() = test {
         mac = { _, _, receiver ->
-            receiver.start(6, 1)
+            receiver.start(fileStart(1, 6, 1))
             receiver.write(ByteString.copyFromUtf8("abcd"))
             answering.value = emptySet()
             throw MacFileError.Disconnected()
@@ -144,7 +145,7 @@ class MacDownloadsTest {
 
     @Test fun removingDeletesWhatIsUnfinished() = test {
         mac = { _, _, receiver ->
-            receiver.start(6, 1)
+            receiver.start(fileStart(1, 6, 1))
             receiver.write(ByteString.copyFromUtf8("ab"))
             awaitCancellation()
         }

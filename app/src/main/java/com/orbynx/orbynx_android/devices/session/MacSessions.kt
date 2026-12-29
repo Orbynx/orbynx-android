@@ -21,10 +21,12 @@ import com.orbynx.protocol.DeviceDescription
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListRequest
+import com.orbynx.protocol.FileOffer
 import com.orbynx.protocol.MarkReadRequest
 import com.orbynx.protocol.MirrorFrameReceived
 import com.orbynx.protocol.NotificationImage
 import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.OfferEnded
 import com.orbynx.protocol.PageRequest
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.PeerMessage.ContentCase
@@ -55,11 +57,13 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
@@ -80,6 +84,19 @@ class MirrorRequest(val id: Int, /** Its name. */ val mac: String) {
     fun received(frame: MirrorFrameReceived) {
         _received.value = frame
     }
+}
+
+/** A Mac wants to send files to this phone, which loads them one by one. */
+class MacOffer(
+    val macId: String,
+    /** Its name. */
+    val mac: String,
+    val offer: FileOffer,
+    /** Loads the file with this number, from 1 on, like [MacSessions.download]. */
+    val load: suspend (number: Int, offset: Long, FileReceiver) -> Unit,
+) {
+    /** The Mac's user took it back. Otherwise, one that is cancelled comes again with the next session. */
+    @Volatile var isWithdrawn = false
 }
 
 /**
@@ -145,6 +162,9 @@ class MacSessions(
         /** `null` while the Mac doesn't want to see the screen. */
         val mirror = MutableStateFlow<MirrorRequest?>(null)
 
+        /** The files that the Mac wants to send. `null` after it took them back. Only `listen` changes it. */
+        val offer = MutableStateFlow<MacOffer?>(null)
+
         /** What this phone asks the Mac for. */
         val requests = MacRequests()
 
@@ -202,7 +222,8 @@ class MacSessions(
      * screen, [answerControl] does what its user does there, [answerCalls]
      * handles calls, and
      * [answerNotifications] does what it wants with the notifications.
-     * [sendRequests] asks it for something in turn.
+     * [sendRequests] asks it for something in turn, and [answerOffers] takes
+     * the files that it sends.
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -348,6 +369,21 @@ class MacSessions(
                     // Not after `unlink`, which forgets it.
                     if (sessions.value[macId] === session) _computers.update { it + (macId to message.computerState) }
                     session.requests.allow()
+                }
+                ContentCase.OFFER_FILES -> {
+                    val offer = message.offerFiles
+                    requireContract(offer.isValid)
+                    // There is one at a time, so an earlier one is over.
+                    session.offer.value?.isWithdrawn = true
+                    session.offer.value = MacOffer(macId, session.macName, offer) { number, offset, receiver ->
+                        session.requests.collect(offer.id, number, offset, receiver)
+                    }
+                }
+                ContentCase.WITHDRAW_OFFER -> session.offer.value?.let {
+                    if (it.offer.id == message.withdrawOffer.id) {
+                        it.isWithdrawn = true
+                        session.offer.value = null
+                    }
                 }
                 // Blocking: while a part is written, nothing more is read. So the network slows the Mac down to the speed of the storage.
                 ContentCase.FILES, ContentCase.FILES_FAILED, ContentCase.FILE_START, ContentCase.FILE_DATA, ContentCase.FILE_END,
@@ -557,6 +593,22 @@ class MacSessions(
     /** Sends what [files] and [download] ask for, until cancelled. Otherwise the same rules as [publish]. */
     suspend fun sendRequests() = forEachSession { session ->
         for (request in session.requests.outgoing) session.channel.send(request)
+    }
+
+    /**
+     * Takes the files that connected Macs offer, until cancelled. [receive]
+     * loads them and returns how that ended. It never fails, and is cancelled
+     * when the Mac takes the offer back or leaves. It needs [sendRequests].
+     * Otherwise the same rules as [publish].
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun answerOffers(receive: suspend (MacOffer) -> OfferEnded) = forEachSession { session ->
+        session.offer
+            // Stops [receive], but never a message on its way: that would close the channel.
+            .mapLatest { offer -> offer?.let { receive(it) } }
+            .filterNotNull()
+            .buffer(Channel.RENDEZVOUS)
+            .collect { session.channel.send(peerMessage { offerEnded = it }) }
     }
 
     /** Runs [work] for each session while it is open. If it fails, only that session ends. */
