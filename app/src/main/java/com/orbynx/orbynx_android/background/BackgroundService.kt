@@ -18,6 +18,7 @@ import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.orbynx_android.sending.FileTray
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.empty
@@ -175,6 +176,23 @@ class OfferService(
         launch(Dispatchers.Default) { notifications.follow(offers.all) }
         launch(Dispatchers.IO) { offers.run(sessions.connected) }
         sessions.answerOffers { withContext(Dispatchers.IO) { offers.receive(it) } }
+    }
+}
+
+/**
+ * Sends the files that this phone's user collected for a Mac, and shows how far
+ * they are. [ComputerService] sends the offers of them, and [TransferService]
+ * keeps the phone awake.
+ */
+class SendService(
+    private val sessions: MacSessions,
+    private val tray: FileTray,
+    private val notifications: SendingNotifications,
+) : BackgroundService {
+    override suspend fun run(): Unit = coroutineScope {
+        launch { sessions.sendOffered() }
+        launch(Dispatchers.Default) { notifications.follow(tray.sendings) }
+        withContext(Dispatchers.IO) { tray.run() }
     }
 }
 

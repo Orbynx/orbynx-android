@@ -62,6 +62,7 @@ class ForegroundService : Service() {
         TransferService(app.sessions, app.files, ::stayAwake),
         ComputerService(app.sessions, app.downloads, app.isMacWatched, ::stayAwake),
         OfferService(app.sessions, app.offers, OfferNotifications(this), ::stayAwake),
+        SendService(app.sessions, app.tray, SendingNotifications(this)),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
         CallService(app.sessions, app.calls),
@@ -77,6 +78,7 @@ class ForegroundService : Service() {
             ACTION_STOP_MIRRORING -> mirror.stop()
             ACTION_ACCEPT_OFFER -> app.offers.accept(intent.getLongExtra(EXTRA_OFFER, 0))
             ACTION_REMOVE_OFFER -> app.offers.remove(intent.getLongExtra(EXTRA_OFFER, 0))
+            ACTION_STOP_SENDING -> app.tray.dismiss(intent.getLongExtra(EXTRA_OFFER, 0))
         }
         try {
             showNotification()
@@ -222,9 +224,10 @@ class ForegroundService : Service() {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP_MIRRORING = "com.orbynx.orbynx_android.STOP_MIRRORING"
-        /** With [EXTRA_OFFER], the id of files that a Mac sends. */
+        /** With [EXTRA_OFFER], the id of files that a Mac sends, or this phone. */
         const val ACTION_ACCEPT_OFFER = "com.orbynx.orbynx_android.ACCEPT_OFFER"
         const val ACTION_REMOVE_OFFER = "com.orbynx.orbynx_android.REMOVE_OFFER"
+        const val ACTION_STOP_SENDING = "com.orbynx.orbynx_android.STOP_SENDING"
         const val EXTRA_OFFER = "offer"
 
         /**

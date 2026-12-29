@@ -6,6 +6,13 @@
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
     </style>
 
+    <!-- A sheet over the app that is open. Compose draws everything. -->
+    <style name="Theme.Orbynx.Sheet" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <!-- One for each dark palette (ThemePalette.windowTheme). -->
     <style name="Theme.Orbynx.Dark" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_dark</item>

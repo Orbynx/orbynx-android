@@ -177,6 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         browsers.remove(mac.id)
         app.downloads.forget(mac.id)
         app.offers.forget(mac.id)
+        app.tray.forget(mac.id)
         viewModelScope.launch { app.sessions.unlink(mac.id) }
     }
 

@@ -97,6 +97,21 @@
             android:name=".background.ForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|mediaProjection" />
+        <!-- "Orbynx" in the Share sheet of other apps, over the app that is open. Nothing is sent before the user taps Send. -->
+        <activity
+            android:name=".sending.SendActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Orbynx.Sheet">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <!-- Only opens Android's question whether a Mac may see the screen. Its own task, so that the app below stays in front. -->
         <activity
             android:name=".mirroring.MirrorConsentActivity"
