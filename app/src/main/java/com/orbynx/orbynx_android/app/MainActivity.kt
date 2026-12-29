@@ -33,11 +33,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,7 +76,7 @@ import com.orbynx.orbynx_android.pairing.ScanScreen
 import com.orbynx.orbynx_android.settings.SettingsActions
 import com.orbynx.orbynx_android.settings.SettingsScreen
 import com.orbynx.orbynx_android.settings.SharedFeature
-import com.orbynx.orbynx_android.shared.LocalPalette
+import com.orbynx.orbynx_android.shared.OrbynxTheme
 import com.orbynx.orbynx_android.shared.ThemePalette
 import com.orbynx.orbynx_android.shared.animatedPalette
 import com.orbynx.orbynx_android.shared.backdrop
@@ -260,55 +256,43 @@ private fun OrbynxApp(model: MainViewModel) {
     val routes by model.routes.collectAsStateWithLifecycle()
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
-    val tones = palette.tones
-    val colors = (if (palette.isDark) darkColorScheme() else lightColorScheme()).copy(
-        primary = palette.primary,
-        onPrimary = tones.onAccent,
-        onSurface = palette.ink,
-        onSurfaceVariant = tones.secondaryInk,
-        surface = tones.surface,
-        background = tones.canvas,
-        surfaceContainerHigh = tones.surface,
-    )
     // They may have changed in the system settings.
     LifecycleResumeEffect(Unit) {
         model.checkAccess()
         onPauseOrDispose {}
     }
-    CompositionLocalProvider(LocalPalette provides palette) {
-        MaterialTheme(colors) {
-            Box(Modifier.fillMaxSize().backdrop()) {
-                BackHandler(enabled = routes.size > 1, model::goBack)
-                val still = reduceMotion()
-                val pages = rememberSaveableStateHolder()
-                var known by remember { mutableStateOf(emptySet<String>()) }
-                LaunchedEffect(routes) {
-                    val open = routes.mapTo(HashSet()) { it.toString() }
-                    // A page that was closed starts at its top again.
-                    (known - open).forEach(pages::removeState)
-                    known = open
-                }
-                AnimatedContent(
-                    targetState = routes,
-                    transitionSpec = {
-                        val direction = if (targetState.size < initialState.size) -1 else 1
-                        if (still) fadeIn(tween(150)) togetherWith fadeOut(tween(150))
-                        else (fadeIn(tween(260)) + slideInHorizontally(tween(340)) { direction * it / 8 }) togetherWith
-                            (fadeOut(tween(180)) + slideOutHorizontally(tween(340)) { -direction * it / 8 })
-                    },
-                    contentKey = { it.last() },
-                    label = "route",
-                ) { shown ->
-                    // A page that is still below keeps its place, such as how far it was scrolled.
-                    pages.SaveableStateProvider(shown.last().toString()) { RoutePage(shown.last(), model, selectedPalette) }
-                }
-                if (!showSplash) OfferQuestion(model)
-                AnimatedVisibility(
-                    visible = showSplash,
-                    enter = EnterTransition.None,
-                    exit = fadeOut(tween(450)) + scaleOut(tween(450), targetScale = 1.04f),
-                ) { SplashScreen { showSplash = false } }
+    OrbynxTheme(palette) {
+        Box(Modifier.fillMaxSize().backdrop()) {
+            BackHandler(enabled = routes.size > 1, model::goBack)
+            val still = reduceMotion()
+            val pages = rememberSaveableStateHolder()
+            var known by remember { mutableStateOf(emptySet<String>()) }
+            LaunchedEffect(routes) {
+                val open = routes.mapTo(HashSet()) { it.toString() }
+                // A page that was closed starts at its top again.
+                (known - open).forEach(pages::removeState)
+                known = open
             }
+            AnimatedContent(
+                targetState = routes,
+                transitionSpec = {
+                    val direction = if (targetState.size < initialState.size) -1 else 1
+                    if (still) fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                    else (fadeIn(tween(260)) + slideInHorizontally(tween(340)) { direction * it / 8 }) togetherWith
+                        (fadeOut(tween(180)) + slideOutHorizontally(tween(340)) { -direction * it / 8 })
+                },
+                contentKey = { it.last() },
+                label = "route",
+            ) { shown ->
+                // A page that is still below keeps its place, such as how far it was scrolled.
+                pages.SaveableStateProvider(shown.last().toString()) { RoutePage(shown.last(), model, selectedPalette) }
+            }
+            if (!showSplash) OfferQuestion(model)
+            AnimatedVisibility(
+                visible = showSplash,
+                enter = EnterTransition.None,
+                exit = fadeOut(tween(450)) + scaleOut(tween(450), targetScale = 1.04f),
+            ) { SplashScreen { showSplash = false } }
         }
     }
 }

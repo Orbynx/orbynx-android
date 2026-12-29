@@ -4,7 +4,11 @@ import android.content.Context
 import androidx.annotation.StyleRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
@@ -193,6 +197,22 @@ fun animatedPalette(target: ThemePalette): ThemePalette {
         shown = target
     }
     return shown
+}
+
+/** Everything on the screen is in one. */
+@Composable
+fun OrbynxTheme(palette: ThemePalette, content: @Composable () -> Unit) {
+    val tones = palette.tones
+    val colors = (if (palette.isDark) darkColorScheme() else lightColorScheme()).copy(
+        primary = palette.primary,
+        onPrimary = tones.onAccent,
+        onSurface = palette.ink,
+        onSurfaceVariant = tones.secondaryInk,
+        surface = tones.surface,
+        background = tones.canvas,
+        surfaceContainerHigh = tones.surface,
+    )
+    CompositionLocalProvider(LocalPalette provides palette) { MaterialTheme(colors, content = content) }
 }
 
 /** The palette in use, saved across launches. */
