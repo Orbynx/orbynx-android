@@ -92,6 +92,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stayUnlocked(on: Boolean) = app.stayUnlocked.turn(on)
 
+    /** Whether this phone's user wants the panel at the edge of the screen. */
+    val wantsPanel: StateFlow<Boolean> = app.panelChoice.isOn
+
+    fun turnPanel(on: Boolean) = app.panelChoice.turn(on)
+
     private val _phoneName = MutableStateFlow("")
     /** What Macs call this phone. */
     val phoneName: StateFlow<String> = _phoneName.asStateFlow()
@@ -129,6 +134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             calls = app.calls.checkAccess(),
             callAudio = app.systemCalls.canManageCalls(),
             ownNotifications = app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+            overlay = app.panelChoice.isAllowed(),
             runsWithScreenOff = app.runsWithScreenOff(),
         )
     }

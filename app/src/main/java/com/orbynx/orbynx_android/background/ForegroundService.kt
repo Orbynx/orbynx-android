@@ -21,6 +21,7 @@ import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.mirroring.ScreenCapture
 import com.orbynx.orbynx_android.mirroring.ScreenSource
 import com.orbynx.orbynx_android.mirroring.ScreenUnavailable
+import com.orbynx.orbynx_android.sending.EdgePanel
 import com.orbynx.protocol.MirrorEnded
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -63,6 +64,7 @@ class ForegroundService : Service() {
         ComputerService(app.sessions, app.downloads, app.isMacWatched, ::stayAwake),
         OfferService(app.sessions, app.offers, OfferNotifications(this), ::stayAwake),
         SendService(app.sessions, app.tray, SendingNotifications(this)),
+        PanelService(app.panelChoice.isWanted, EdgePanel(this, app.tray, app.themes.palette, app.panelChoice)),
         NotificationService(app.sessions, app.notifications),
         TextService(app.sessions, app.texts),
         CallService(app.sessions, app.calls),

@@ -18,6 +18,7 @@ import com.orbynx.orbynx_android.mirroring.PhoneMirror
 import com.orbynx.orbynx_android.notifications.PhoneNotifications
 import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.orbynx_android.sending.EdgePanel
 import com.orbynx.orbynx_android.sending.FileTray
 import com.orbynx.protocol.PeerMessage
 import com.orbynx.protocol.Subscribe
@@ -194,6 +195,11 @@ class SendService(
         launch(Dispatchers.Default) { notifications.follow(tray.sendings) }
         withContext(Dispatchers.IO) { tray.run() }
     }
+}
+
+/** Shows the panel at the edge of the screen, over other apps, while the user allows and wants it. */
+class PanelService(private val isWanted: Flow<Boolean>, private val panel: EdgePanel) : BackgroundService {
+    override suspend fun run() = isWanted.collectLatest { if (it) panel.show() }
 }
 
 /** Sends this phone's files to the connected Macs that download them. */

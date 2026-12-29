@@ -46,6 +46,7 @@ import com.orbynx.orbynx_android.photos.PhonePhotos
 import com.orbynx.orbynx_android.security.DeviceIdentityManager
 import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.sending.FileTray
+import com.orbynx.orbynx_android.sending.PanelChoice
 import com.orbynx.orbynx_android.sending.SharedFiles
 import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
@@ -120,6 +121,7 @@ class OrbynxApplication : Application() {
     val offers by lazy { MacOffers(storedDownloads, SavedOfferChoice(this)) }
     /** What this phone's user sends to a Mac. */
     val tray by lazy { FileTray(SharedFiles(this), devices.devices, sessions.connected, sessions.takingFiles, sessions::offer) }
+    val panelChoice by lazy { PanelChoice(this) }
     private val storedDownloads by lazy { PhoneDownloads(this) }
     val announcer by lazy {
         PhoneAnnouncer(

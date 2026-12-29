@@ -57,6 +57,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Held only while a file is sent or the screen is shown. Otherwise the phone would fall asleep in the middle of it. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The panel at the edge of the screen, for files to a Mac. The user grants it in the system settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- The power button on a Mac turns the screen on again. -->
     <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
 

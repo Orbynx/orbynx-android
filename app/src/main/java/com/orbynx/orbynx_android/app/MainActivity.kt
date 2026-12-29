@@ -73,6 +73,7 @@ import com.orbynx.orbynx_android.files.mac.summary
 import com.orbynx.orbynx_android.messages.SystemTexts
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.ScanScreen
+import com.orbynx.orbynx_android.sending.SendActivity
 import com.orbynx.orbynx_android.settings.SettingsActions
 import com.orbynx.orbynx_android.settings.SettingsScreen
 import com.orbynx.orbynx_android.settings.SharedFeature
@@ -152,6 +153,10 @@ private fun Context.openUsageAccessSettings() =
 /** The same for "All files access". */
 private fun Context.openFileAccessSettings() =
     openSettings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+
+/** The same for "Display over other apps". */
+private fun Context.openOverlaySettings() =
+    openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
 
 /** The same for "Notification access". */
 private fun Context.openNotificationAccessSettings() = openSettings(
@@ -344,6 +349,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
                     openMac = { model.open(Route.Mac(it.id)) },
                     openFiles = { model.open(Route.MacFiles(it.id)) },
                     openDownloads = { model.open(Route.Downloads) },
+                    send = { context.startActivity(SendActivity.intent(context)) },
                 ),
             )
         }
@@ -401,10 +407,11 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             val access by model.access.collectAsStateWithLifecycle()
             val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
             val asksBeforeFiles by model.asksBeforeFiles.collectAsStateWithLifecycle()
+            val wantsPanel by model.wantsPanel.collectAsStateWithLifecycle()
             val allowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess)
             val allowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess)
             SettingsScreen(
-                phoneName, identity, access, staysUnlocked, asksBeforeFiles, palette.name,
+                phoneName, identity, access, staysUnlocked, asksBeforeFiles, wantsPanel, palette.name,
                 SettingsActions(
                     allow = {
                         when (it) {
@@ -420,6 +427,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
                     openBattery = { context.openBatterySettings() },
                     openOwnNotifications = { context.openOwnNotificationSettings() },
                     stayUnlocked = model::stayUnlocked, askBeforeFiles = model::askBeforeFiles,
+                    turnPanel = model::turnPanel, allowPanel = { context.openOverlaySettings() },
                     openThemes = { model.open(Route.Themes) },
                 ),
                 onClose = model::goBack,

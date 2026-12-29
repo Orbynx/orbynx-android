@@ -50,6 +50,8 @@ class HomeActions(
     val openMac: (TrustedMac) -> Unit,
     val openFiles: (TrustedMac) -> Unit,
     val openDownloads: () -> Unit,
+    /** Opens the tray for files to a Mac. */
+    val send: () -> Unit,
 )
 
 /** The first screen: the Macs this phone trusts, how they are doing, and the way to link one. */
@@ -81,6 +83,13 @@ fun DevicesScreen(
             if (devices.isEmpty()) Welcome(actions.link) else Macs(devices, connected, computers, downloads, actions)
         }
         if (!devices.isNullOrEmpty()) {
+            Group(null) {
+                GroupRow(
+                    R.drawable.ic_send, "Send files",
+                    detail = if (access.overlay) "Pick some, or drag them to the edge of the screen" else "Pick some, or turn on the panel in the settings",
+                    onClick = actions.send,
+                )
+            }
             Sharing(access, actions.openSettings)
             Group(null) { GroupRow(R.drawable.ic_add, "Link another Mac", detail = "Scan the code that it shows", onClick = actions.link) }
         }

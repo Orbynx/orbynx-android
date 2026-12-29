@@ -55,11 +55,15 @@ class SettingsActions(
     val stayUnlocked: (Boolean) -> Unit,
     /** Whether this phone asks before it takes files from a Mac. */
     val askBeforeFiles: (Boolean) -> Unit,
+    /** The panel at the edge of the screen. */
+    val turnPanel: (Boolean) -> Unit,
+    /** Android's switch for drawing over other apps. */
+    val allowPanel: () -> Unit,
     val openThemes: () -> Unit,
 )
 
 /** What a sheet explains. */
-private enum class Topic { Notifications, Messages, Calls, Files, Clipboard, Control, ScreenTime, Mirroring, ScreenOff, Unlocked }
+private enum class Topic { Notifications, Messages, Calls, Files, Clipboard, Control, ScreenTime, Mirroring, ScreenOff, Unlocked, Panel }
 
 private val SharedFeature.topic get() = Topic.valueOf(name)
 
@@ -71,6 +75,7 @@ fun SettingsScreen(
     access: PhoneAccess,
     staysUnlocked: Boolean,
     asksBeforeFiles: Boolean,
+    wantsPanel: Boolean,
     paletteName: String,
     actions: SettingsActions,
     onClose: () -> Unit,
@@ -107,6 +112,14 @@ fun SettingsScreen(
                 onClick = { if (isUnlocked) actions.stayUnlocked(false) else open = Topic.Unlocked },
                 showsArrow = false,
             ) { Toggle(isUnlocked, access.control) }
+        }
+
+        Group("Files to your Macs", footer = "Select files in your file manager and drag them to the edge of the screen. Orbynx is also in the Share menu of other apps.") {
+            val isOn = wantsPanel && access.overlay
+            GroupRow(
+                R.drawable.ic_send, "Panel at the edge", detail = if (access.overlay) "A handle over other apps" else "Not allowed yet",
+                onClick = { if (access.overlay) actions.turnPanel(!isOn) else open = Topic.Panel }, showsArrow = false,
+            ) { Toggle(isOn) }
         }
 
         Group("Files from your Macs", footer = "Saved in Download/Orbynx on this phone.") {
@@ -188,7 +201,7 @@ private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActio
                 Text(feature.explanation(access), style = Theme.body, color = Theme.secondaryInk)
                 if (feature == SharedFeature.Calls && isOn) CallAudio(access.callAudio)
                 if (!isOn && feature.canBeRestricted) {
-                    Hint("If Android blocks it, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings.")
+                    Hint(RESTRICTED)
                 }
                 if (isOn) {
                     SecondaryButton(feature.buttonTitle(access), leaving { actions.allow(feature) }, Modifier.fillMaxWidth())
@@ -218,6 +231,24 @@ private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActio
                 if (access.runsWithScreenOff) SecondaryButton("Change in Settings", leaving(actions.openBattery), Modifier.fillMaxWidth())
                 else PrimaryButton("Keep Connected", leaving(actions.openBattery), Modifier.fillMaxWidth())
             }
+            topic == Topic.Panel -> {
+                SheetTitle(R.drawable.ic_send, "Panel at the edge") { OnOff(false) }
+                Text(
+                    "A small handle stays at the edge of the screen, over other apps. Drag files to it, pick a Mac, and send them. " +
+                        "You can move it along the edge.\n\nTurn on Display over other apps for Orbynx.",
+                    style = Theme.body, color = Theme.secondaryInk,
+                )
+                Hint(RESTRICTED)
+                PrimaryButton(
+                    "Allow the Panel",
+                    leaving {
+                        actions.turnPanel(true)
+                        actions.allowPanel()
+                    },
+                    Modifier.fillMaxWidth(),
+                )
+                SecondaryButton("Open App Info", leaving(actions.openAppInfo), Modifier.fillMaxWidth())
+            }
             topic == Topic.Unlocked -> {
                 SheetTitle(R.drawable.ic_lock, "Stay unlocked while charging") {}
                 Text(
@@ -236,6 +267,8 @@ private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActio
         }
     }
 }
+
+private const val RESTRICTED = "If Android blocks it, open Orbynx's app info, tap the menu at the top and choose Allow restricted settings."
 
 @Composable
 private fun CallAudio(isAllowed: Boolean) = Hint(

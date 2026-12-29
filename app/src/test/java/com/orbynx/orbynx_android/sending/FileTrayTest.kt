@@ -222,10 +222,24 @@ class FileTrayTest {
         assertEquals(State.Finished(0), over().single().state)
     }
 
-    // Words
+    // Words and the panel
 
     @Test fun namesAreDifferentAndSafe() {
         assertEquals(listOf("a.jpg", "a (2).jpg", "A (3).JPG", "b", "b (2)"), uniqueNames(listOf("a.jpg", "a.jpg", "A.JPG", "b", "b")))
         assertFalse(uniqueNames(listOf("x/../y")).single().contains('/'))
+    }
+
+    @Test fun theHandleStaysOnTheScreen() {
+        assertEquals(PanelPlace(false, 0.5f), PanelPlace.at(10f, 500f, 400, 1000))
+        assertEquals(PanelPlace(true, 0.92f), PanelPlace.at(300f, 5000f, 400, 1000))
+        assertEquals(0, PanelPlace(height = 0.08f).top(300, 1000))
+        assertEquals(700, PanelPlace(height = 0.92f).top(300, 1000))
+        assertEquals("larger than the screen", 0, PanelPlace().top(2000, 1000))
+    }
+
+    @Test fun onlyFilesOpenThePanel() {
+        assertTrue(mayHaveFiles(listOf("image/jpeg")) && mayHaveFiles(listOf("text/plain", "application/pdf")))
+        for (types in listOf(emptyList(), listOf("text/plain"), listOf("text/html", "text/plain"), listOf("application/vnd.android.activity")))
+            assertFalse(mayHaveFiles(types))
     }
 }

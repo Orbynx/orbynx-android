@@ -18,6 +18,8 @@ data class PhoneAccess(
     val callAudio: Boolean = false,
     /** Showing notifications of its own. */
     val ownNotifications: Boolean = false,
+    /** Drawing over other apps, for the panel. */
+    val overlay: Boolean = false,
     /** The battery optimization leaves Orbynx alone. */
     val runsWithScreenOff: Boolean = false,
 )
