@@ -9,7 +9,9 @@ import com.orbynx.orbynx_android.communication.Page
 import com.orbynx.orbynx_android.communication.PhotoLimits
 import com.orbynx.orbynx_android.communication.SecureChannelError
 import com.orbynx.orbynx_android.communication.TextLimits
+import com.orbynx.orbynx_android.communication.downloadFailedMessage
 import com.orbynx.orbynx_android.communication.isValid
+import com.orbynx.orbynx_android.communication.withdrawOfferMessage
 import com.orbynx.orbynx_android.devices.storage.DeviceStorageManager
 import com.orbynx.orbynx_android.shared.NetworkError
 import com.orbynx.orbynx_android.shared.TCPConnection
@@ -18,6 +20,7 @@ import com.orbynx.protocol.CallListRequest
 import com.orbynx.protocol.CallResult
 import com.orbynx.protocol.ComputerState
 import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListRequest
@@ -41,6 +44,7 @@ import com.orbynx.protocol.helloOrNull
 import com.orbynx.protocol.peerMessage
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -71,7 +75,9 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -98,6 +104,13 @@ class MacOffer(
     /** The Mac's user took it back. Otherwise, one that is cancelled comes again with the next session. */
     @Volatile var isWithdrawn = false
 }
+
+/** Files of this phone for a Mac, which loads them one by one. */
+class OfferedFiles(
+    val offer: FileOffer,
+    /** The whole answer to a request for one of them. Never fails. */
+    val read: (FileDownloadRequest) -> Flow<PeerMessage>,
+)
 
 /**
  * The open sessions with linked Macs. A Mac always opens them: this phone only
@@ -165,11 +178,24 @@ class MacSessions(
         /** The files that the Mac wants to send. `null` after it took them back. Only `listen` changes it. */
         val offer = MutableStateFlow<MacOffer?>(null)
 
+        /** Whether the Mac can take files. An older one never says so, and would end the session. */
+        val takesFiles = MutableStateFlow(false)
+
+        /** The files that this phone wants to send. `null` when that is over. */
+        val sending = MutableStateFlow<Sending?>(null)
+
+        /** There is one at a time. */
+        val sendingTurn = Mutex()
+
         /** What this phone asks the Mac for. */
         val requests = MacRequests()
 
         /** What the Mac's user does with the screen of a request: touch, keys and text, in this order. None may get lost. */
         val inputs = Channel<Pair<MirrorRequest, PeerMessage>>(ControlLimits.MAX_WAITING)
+    }
+
+    private class Sending(val files: OfferedFiles) {
+        val end = CompletableDeferred<OfferEnded>()
     }
 
     /** By the Mac's id. */
@@ -192,6 +218,15 @@ class MacSessions(
         .flatMapLatest { open ->
             if (open.isEmpty()) flowOf(emptySet())
             else combine(open.map { (id, session) -> session.requests.isAllowed.map { if (it) id else null } }) { it.filterNotNull().toSet() }
+        }
+        .distinctUntilChanged()
+
+    /** The ids of the Macs that can take files from this phone now. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val takingFiles: Flow<Set<String>> = sessions
+        .flatMapLatest { open ->
+            if (open.isEmpty()) flowOf(emptySet())
+            else combine(open.map { (id, session) -> session.takesFiles.map { if (it) id else null } }) { it.filterNotNull().toSet() }
         }
         .distinctUntilChanged()
 
@@ -222,8 +257,8 @@ class MacSessions(
      * screen, [answerControl] does what its user does there, [answerCalls]
      * handles calls, and
      * [answerNotifications] does what it wants with the notifications.
-     * [sendRequests] asks it for something in turn, and [answerOffers] takes
-     * the files that it sends.
+     * [sendRequests] asks it for something in turn, [answerOffers] takes
+     * the files that it sends, and [sendOffered] sends it those of [offer].
      */
     suspend fun answer(visitor: TCPConnection) {
         if (!strangers.tryAcquire()) return
@@ -267,6 +302,7 @@ class MacSessions(
             listen(mac.id, session)
         } finally {
             session.requests.end()
+            session.sending.value?.end?.completeExceptionally(MacFileError.Disconnected())
             sessions.update { if (it[mac.id] === session) it - mac.id else it }
         }
     }
@@ -277,15 +313,26 @@ class MacSessions(
             val message = session.channel.receive(SILENCE_MILLIS)
             when (message.contentCase) {
                 ContentCase.PING -> session.channel.send(PONG)
-                ContentCase.SUBSCRIBE -> session.subscriptions.tryEmit(message.subscribe.topicsList.toSet())
+                ContentCase.SUBSCRIBE -> {
+                    val topics = message.subscribe.topicsList.toSet()
+                    session.subscriptions.tryEmit(topics)
+                    // Nothing to publish: it only says that the Mac can do it.
+                    session.takesFiles.value = Subscribe.Topic.TOPIC_PHONE_OFFERS in topics
+                }
                 ContentCase.LIST_FILES -> {
                     requireContract(message.listFiles.hasPage())
                     session.fileRequests.trySend(message.listFiles)
                 }
                 ContentCase.DOWNLOAD_FILE -> {
                     val open = session.downloads.value
-                    requireContract(open.size < FileLimits.MAX_OPEN && open.none { it.id == message.downloadFile.id })
-                    session.downloads.update { it + message.downloadFile }
+                    val request = message.downloadFile
+                    // Offered files have a line of their own.
+                    requireContract(open.count { it.hasOffered() == request.hasOffered() } < FileLimits.MAX_OPEN && open.none { it.id == request.id })
+                    val offer = session.sending.value?.files?.offer
+                    if (request.hasOffered() && request.offered.offer == offer?.id) {
+                        requireContract(request.offered.number in 1..offer.files && request.offset >= 0)
+                    }
+                    session.downloads.update { it + request }
                 }
                 ContentCase.CANCEL_DOWNLOAD -> session.downloads.update { all -> all.filter { it.id != message.cancelDownload.id } }
                 ContentCase.DISMISS_NOTIFICATIONS -> {
@@ -385,6 +432,14 @@ class MacSessions(
                         session.offer.value = null
                     }
                 }
+                ContentCase.OFFER_ENDED -> {
+                    requireContract(message.offerEnded.skipped >= 0)
+                    // One about an older offer is ignored.
+                    session.sending.value?.takeIf { it.files.offer.id == message.offerEnded.id }?.let {
+                        session.endSending(it)
+                        it.end.complete(message.offerEnded)
+                    }
+                }
                 // Blocking: while a part is written, nothing more is read. So the network slows the Mac down to the speed of the storage.
                 ContentCase.FILES, ContentCase.FILES_FAILED, ContentCase.FILE_START, ContentCase.FILE_DATA, ContentCase.FILE_END,
                 ContentCase.DOWNLOAD_FAILED -> requireContract(session.requests.handle(message))
@@ -393,6 +448,13 @@ class MacSessions(
                 else -> throw SecureChannelError.UnexpectedMessage()
             }
         }
+    }
+
+    /** @return whether it was still open. What the Mac asked for and has not got yet is not sent any more. */
+    private fun Session.endSending(files: Sending): Boolean {
+        if (!sending.compareAndSet(files, null)) return false
+        downloads.update { all -> all.filterNot { it.hasOffered() && it.offered.offer == files.files.offer.id } }
+        return true
     }
 
     private fun Session.request(message: PeerMessage) {
@@ -474,13 +536,51 @@ class MacSessions(
             for (isUrgent in listOf(true, false)) {
                 launch {
                     while (true) {
-                        val request = session.downloads.mapNotNull { all -> all.find { it.urgent == isUrgent } }.first()
-                        // Stops between two messages, never during one: that would close the channel.
-                        read(request).takeWhile { request in session.downloads.value }.collect { session.channel.send(it) }
-                        session.downloads.update { it - request }
+                        val request = session.downloads.mapNotNull { all -> all.find { !it.hasOffered() && it.urgent == isUrgent } }.first()
+                        session.answerDownload(request, read(request))
                     }
                 }
             }
+        }
+    }
+
+    /** Stops between two messages if the Mac cancels it, never during one: that would close the channel. */
+    private suspend fun Session.answerDownload(request: FileDownloadRequest, answer: Flow<PeerMessage>) {
+        answer.takeWhile { request in downloads.value }.collect { channel.send(it) }
+        downloads.update { it - request }
+    }
+
+    /**
+     * Offers files to a Mac, and returns how that ended. Only one that is in
+     * [takingFiles] can take them. Cancelling it takes the files back. After
+     * [MacFileError.Disconnected], offer the same ones again: the Mac goes on
+     * where it was. It needs [sendRequests] and [sendOffered].
+     */
+    @Throws(MacFileError::class)
+    suspend fun offer(macId: String, files: OfferedFiles): OfferEnded {
+        val session = sessions.value[macId]?.takeIf { it.takesFiles.value } ?: throw MacFileError.Offline()
+        return session.sendingTurn.withLock {
+            val sending = Sending(files)
+            session.sending.value = sending
+            try {
+                // `listen` ends the session's requests first, and then what is in `sending`. So one of both notices it.
+                if (session.requests.outgoing.trySend(peerMessage { offerFiles = files.offer }).isFailure) throw MacFileError.Disconnected()
+                sending.end.await()
+            } finally {
+                // Still open: the user stopped it, or the session is over. Then nobody hears this.
+                if (session.endSending(sending)) session.requests.outgoing.trySend(withdrawOfferMessage(files.offer.id))
+            }
+        }
+    }
+
+    /** Sends every connected Mac the files of [offer] that it asks for, one after the other, until cancelled. Otherwise the same rules as [publish]. */
+    suspend fun sendOffered() = forEachSession { session ->
+        while (true) {
+            val request = session.downloads.mapNotNull { all -> all.find { it.hasOffered() } }.first()
+            val files = session.sending.value?.files?.takeIf { it.offer.id == request.offered.offer }
+            // It was on its way when the offer ended.
+            val answer = files?.read(request) ?: flowOf(downloadFailedMessage(request.id, FileDownloadFailure.Reason.REASON_NOT_FOUND))
+            session.answerDownload(request, answer)
         }
     }
 

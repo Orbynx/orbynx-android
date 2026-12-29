@@ -62,6 +62,7 @@ import com.orbynx.protocol.ContactListRequest
 import com.orbynx.protocol.ConversationListRequest
 import com.orbynx.protocol.CallAction
 import com.orbynx.protocol.DeviceDescription
+import com.orbynx.protocol.FileDownloadFailure
 import com.orbynx.protocol.FileDownloadRequest
 import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.FileStart
@@ -75,6 +76,7 @@ import com.orbynx.protocol.Subscribe
 import com.orbynx.protocol.TouchScreen
 import com.orbynx.protocol.copy
 import com.orbynx.protocol.fileOffer
+import com.orbynx.protocol.offeredFile
 import com.orbynx.protocol.withdrawOffer
 import com.orbynx.protocol.peerMessage
 import com.orbynx.protocol.pressKey
@@ -83,6 +85,7 @@ import java.net.Socket
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -333,6 +336,101 @@ class MacSessionsTest {
         for (offer in listOf(offered(0), offered(-1), offered(1, 0), offered(1, 100_001))) {
             val (channel, job) = connect()
             channel.says(offer)
+            job.join()
+            assertTrue(connected().isEmpty())
+        }
+    }
+
+    // What this phone offers
+
+    private fun offeredFiles(id: Long, count: Int = 2) = OfferedFiles(fileOffer { this.id = id; files = count; size = 10; title = "a.jpg" }) { request ->
+        flow {
+            emit(peerMessage { fileStart = fileStart(request.id, 5, 1).copy { path = "${request.offered.number}.jpg" } })
+            // The first one never ends.
+            while (request.offered.number == 1) {
+                delay(10)
+                emit(data(request.id, 1))
+            }
+            emit(fileEnded(request.id))
+        }
+    }
+
+    private fun collect(id: Int, offerId: Long, number: Int, from: Long = 0) = peerMessage {
+        downloadFile = fileDownloadRequest(id, "", from).copy { offered = offeredFile { offer = offerId; this.number = number } }
+    }
+
+    private fun TestScope.offer(files: OfferedFiles) = async { runCatching { sessions.offer("mac-1", files) } }.also { runCurrent() }
+
+    private fun withServices(body: suspend TestScope.() -> Unit) = test {
+        backgroundScope.launch { sessions.sendRequests() }
+        backgroundScope.launch { sessions.sendOffered() }
+        body()
+    }
+
+    @Test fun aMacCollectsWhatThisPhoneOffers() = withServices {
+        val (channel, _) = connect()
+        assertTrue("an older Mac would end the session", offer(offeredFiles(7)).await().exceptionOrNull() is MacFileError.Offline)
+        assertTrue(sessions.takingFiles.first().isEmpty())
+        channel.says(subscribed(Subscribe.Topic.TOPIC_PHONE_OFFERS))
+        runCurrent()
+        assertEquals(setOf("mac-1"), sessions.takingFiles.first())
+
+        val end = offer(offeredFiles(7))
+        assertEquals(offeredFiles(7).offer, channel.sent.value.last().offerFiles)
+        channel.says(collect(1, 7, 2))
+        runCurrent()
+        assertEquals("2.jpg", channel.sent.value[channel.sent.value.size - 2].fileStart.path)
+        assertEquals(fileEnded(1), channel.sent.value.last())
+        channel.says(peerMessage { offerEnded = offerEnd(6, OfferEnded.Reason.REASON_DECLINED) })
+        runCurrent()
+        assertTrue("that was an older one", end.isActive)
+        channel.says(peerMessage { offerEnded = offerEnd(7, OfferEnded.Reason.REASON_COMPLETE, 1) })
+        assertEquals(offerEnd(7, OfferEnded.Reason.REASON_COMPLETE, 1), end.await().getOrThrow())
+
+        val sent = channel.sent.value.size
+        channel.says(collect(2, 7, 2))
+        runCurrent()
+        assertEquals("it is over", FileDownloadFailure.Reason.REASON_NOT_FOUND, channel.sent.value.drop(sent).single().downloadFailed.reason)
+    }
+
+    @Test fun stoppingTakesTheFilesBack() = withServices {
+        val (channel, _) = connect()
+        channel.says(subscribed(Subscribe.Topic.TOPIC_PHONE_OFFERS))
+        runCurrent()
+        val end = offer(offeredFiles(7))
+        channel.says(collect(1, 7, 1))
+        runCurrent()
+        end.cancel()
+        runCurrent()
+        assertEquals(peerMessage { withdrawOffer = withdrawOffer { id = 7 } }, channel.sent.value.last())
+        // The line is free again.
+        offer(offeredFiles(8))
+        channel.says(collect(2, 8, 2))
+        advanceTimeBy(100)
+        assertEquals(fileEnded(2), channel.sent.value.last())
+    }
+
+    @Test fun aLostConnectionEndsNoOffer() = withServices {
+        val (channel, _) = connect()
+        channel.says(subscribed(Subscribe.Topic.TOPIC_PHONE_OFFERS))
+        runCurrent()
+        val end = offer(offeredFiles(7))
+        channel.hangsUp()
+        assertTrue(end.await().exceptionOrNull() is MacFileError.Disconnected)
+        assertTrue(sessions.takingFiles.first().isEmpty())
+    }
+
+    @Test fun collectingOutsideTheContractEndsTheSession() = withServices {
+        val wrong = listOf(
+            listOf(collect(1, 7, 0)), listOf(collect(1, 7, 3)), listOf(collect(1, 7, 1, -1)), listOf(collect(1, 7, 1), collect(1, 7, 2)),
+            List(17) { collect(it, 7, 1) }, listOf(peerMessage { offerEnded = offerEnd(7, OfferEnded.Reason.REASON_COMPLETE, -1) }),
+        )
+        for (messages in wrong) {
+            val (channel, job) = connect()
+            channel.says(subscribed(Subscribe.Topic.TOPIC_PHONE_OFFERS))
+            runCurrent()
+            offer(offeredFiles(7))
+            messages.forEach(channel::says)
             job.join()
             assertTrue(connected().isEmpty())
         }
