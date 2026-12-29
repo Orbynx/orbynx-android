@@ -57,11 +57,15 @@ interface DownloadStorage {
     /** Whether this many bytes still fit. */
     fun hasRoom(bytes: Long): Boolean
 
-    /** An unfinished file that no other app sees. A name that is taken gets a number. */
+    /**
+     * An unfinished file that no other app sees. A name that is taken gets a number.
+     *
+     * @param folders the names of the folders it is in, from the top.
+     */
     @Throws(IOException::class)
-    fun create(name: String): DownloadFile
+    fun create(name: String, folders: List<String> = emptyList()): DownloadFile
 
-    /** Deletes what was unfinished when the app ended. */
+    /** Deletes what was unfinished when the app ended the last time. */
     fun discardLeftovers()
 }
 
@@ -224,13 +228,11 @@ class MacDownloads(
     /** For one attempt. */
     private inner class Receiver(private val id: Long, private val part: Part) : FileReceiver {
         private var isClosed = false
-        private var shownAt = 0L
-        private var shownBytes = 0L
-        private var speed = 0.0
+        private val pace = Pace(nowMillis)
 
         @Synchronized fun close() {
             isClosed = true
-            show(isLast = true)
+            show()
         }
 
         @Synchronized override fun start(size: Long, modified: Long) {
@@ -239,8 +241,7 @@ class MacDownloads(
             if (part.received > 0 && part.version != version) throw MacFileError.Changed()
             part.version = version
             if (!storage.hasRoom(size - part.received)) throw MacFileError.NoRoom()
-            shownAt = nowMillis()
-            shownBytes = part.received
+            pace.start(part.received)
             changeRunning(id) { it.copy(size = size, received = part.received) }
         }
 
@@ -248,25 +249,15 @@ class MacDownloads(
             if (isClosed) return
             part.file.write(content, part.received)
             part.received += content.size()
-            show(isLast = false)
+            if (pace.moved(part.received)) show()
         }
 
-        /** A few times a second is enough for the eyes. */
-        private fun show(isLast: Boolean) {
-            val passed = nowMillis() - shownAt
-            if (!isLast && passed < SHOW_MILLIS) return
-            if (!isLast) {
-                val latest = (part.received - shownBytes) * 1000.0 / passed
-                speed = if (speed == 0.0) latest else speed * 0.7 + latest * 0.3
-                shownAt += passed
-                shownBytes = part.received
-            }
-            change(id) { if (it.isOver) it else it.copy(received = part.received, bytesPerSecond = if (it.state == MacDownload.State.Running) speed.toLong() else 0) }
+        private fun show() = change(id) {
+            if (it.isOver) it else it.copy(received = part.received, bytesPerSecond = if (it.state == MacDownload.State.Running) pace.bytesPerSecond else 0)
         }
     }
 
     private companion object {
-        const val SHOW_MILLIS = 250L
         const val MAX_EMPTY_SESSIONS = 2
     }
 }

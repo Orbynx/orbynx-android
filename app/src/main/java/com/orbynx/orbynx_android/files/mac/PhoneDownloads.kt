@@ -1,6 +1,7 @@
 package com.orbynx.orbynx_android.files.mac
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.provider.MediaStore.Downloads
 import com.google.protobuf.ByteString
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Saves downloads in the folder Download/Orbynx, where every file manager finds
@@ -22,6 +24,8 @@ import java.io.IOException
 class PhoneDownloads(context: Context) : DownloadStorage {
     private val resolver: ContentResolver = context.contentResolver
     private val packageName = context.packageName
+    /** What this process creates is still needed. */
+    private val created: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     override fun hasRoom(bytes: Long) = try {
         StatFs(Environment.getExternalStorageDirectory().path).availableBytes - RESERVE > bytes
@@ -30,14 +34,15 @@ class PhoneDownloads(context: Context) : DownloadStorage {
         true
     }
 
-    override fun create(name: String): DownloadFile {
+    override fun create(name: String, folders: List<String>): DownloadFile {
         // Android finds the type from the name. A type that doesn't fit the name would change it.
         val values = ContentValues().apply {
             put(Downloads.DISPLAY_NAME, savedName(name))
-            put(Downloads.RELATIVE_PATH, FOLDER)
+            put(Downloads.RELATIVE_PATH, (listOf(FOLDER) + folders.take(MAX_FOLDERS).map(::savedName)).joinToString("/"))
             put(Downloads.IS_PENDING, 1)
         }
         val address = wrapped { resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values) } ?: throw IOException("No place for the file")
+        created += ContentUris.parseId(address)
         return Saved(address)
     }
 
@@ -49,7 +54,10 @@ class PhoneDownloads(context: Context) : DownloadStorage {
                 putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
             }
             resolver.query(Downloads.EXTERNAL_CONTENT_URI, arrayOf(Downloads._ID), query, null)?.use { rows ->
-                while (rows.moveToNext()) resolver.delete(Uri.withAppendedPath(Downloads.EXTERNAL_CONTENT_URI, rows.getLong(0).toString()), null, null)
+                while (rows.moveToNext()) {
+                    val id = rows.getLong(0)
+                    if (id !in created) resolver.delete(ContentUris.withAppendedId(Downloads.EXTERNAL_CONTENT_URI, id), null, null)
+                }
             }
         } catch (_: RuntimeException) {
             // Android deletes them by itself after a week.
@@ -110,6 +118,9 @@ class PhoneDownloads(context: Context) : DownloadStorage {
 
     private companion object {
         val FOLDER = "${Environment.DIRECTORY_DOWNLOADS}/Orbynx"
+
+        /** Deeper ones all go into the last one, so that a path never gets too long. */
+        const val MAX_FOLDERS = 10
 
         /** A phone without any room stops working well. */
         const val RESERVE = 50_000_000L

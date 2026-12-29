@@ -6,7 +6,6 @@ import com.orbynx.orbynx_android.devices.session.FileReceiver
 import com.orbynx.orbynx_android.devices.session.MacFileError
 import com.orbynx.orbynx_android.files.mac.MacDownload.State
 import com.orbynx.protocol.FileEntry
-import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -199,41 +198,5 @@ class MacDownloadsTest {
         val long = savedName("ü👩".repeat(200) + ".jpeg")
         assertTrue(long.toByteArray().size <= 180 && long.endsWith(".jpeg"))
         assertFalse("no half characters", long.any { it == '?' })
-    }
-
-    private class MemoryStorage : DownloadStorage {
-        val finished = mutableListOf<Pair<String, String>>()
-        val unfinished = mutableListOf<String>()
-        var room = Long.MAX_VALUE
-        var fails = false
-        var cleanUps = 0
-
-        override fun hasRoom(bytes: Long) = bytes <= room
-
-        override fun create(name: String): DownloadFile {
-            unfinished += name
-            return object : DownloadFile {
-                val content = StringBuilder()
-
-                override fun write(content: ByteString, position: Long) {
-                    if (fails) throw IOException("full")
-                    this.content.replace(position.toInt(), minOf(this.content.length, position.toInt() + content.size()), content.toStringUtf8())
-                }
-
-                override fun finish(size: Long): String {
-                    unfinished -= name
-                    finished += name to content.substring(0, size.toInt())
-                    return "file:$name"
-                }
-
-                override fun discard() {
-                    unfinished -= name
-                }
-            }
-        }
-
-        override fun discardLeftovers() {
-            cleanUps += 1
-        }
     }
 }
