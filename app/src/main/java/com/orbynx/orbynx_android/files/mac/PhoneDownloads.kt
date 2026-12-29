@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Downloads
 import androidx.core.content.edit
 import com.google.protobuf.ByteString
+import com.orbynx.orbynx_android.communication.shortened
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -147,15 +148,8 @@ internal fun savedName(name: String): String {
     }.trimEnd('.', ' ').ifEmpty { "File" }
     if (clean.toByteArray().size <= MAX_NAME_BYTES) return clean
     val ending = clean.substringAfterLast('.', "").takeIf { it.length in 1..10 && it.all(Char::isLetterOrDigit) }?.let { ".$it" }.orEmpty()
-    val short = StringBuilder()
-    var bytes = ending.toByteArray().size
-    for (character in clean.removeSuffix(ending).codePoints().toArray()) {
-        val text = String(Character.toChars(character))
-        bytes += text.toByteArray().size
-        if (bytes > MAX_NAME_BYTES) break
-        short.append(text)
-    }
-    return short.toString().trimEnd('.', ' ') + ending
+    val short = shortened(clean.removeSuffix(ending), MAX_NAME_BYTES - ending.toByteArray().size)
+    return short.trimEnd('.', ' ') + ending
 }
 
 /** 255 is the limit, and Android adds to a name that is taken, and while the file isn't finished. */
