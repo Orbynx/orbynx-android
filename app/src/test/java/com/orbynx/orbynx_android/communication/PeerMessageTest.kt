@@ -14,6 +14,7 @@ import com.orbynx.protocol.FileEntry
 import com.orbynx.protocol.FileListFailure
 import com.orbynx.protocol.MirrorEnded
 import com.orbynx.protocol.NotificationResult
+import com.orbynx.protocol.OfferEnded
 import com.orbynx.protocol.PairReject
 import com.orbynx.protocol.computerState
 import com.orbynx.protocol.PeerMessage
@@ -31,11 +32,15 @@ import com.orbynx.protocol.callAudio
 import com.orbynx.protocol.callState
 import com.orbynx.protocol.copy
 import com.orbynx.protocol.empty
+import com.orbynx.protocol.fileOffer
+import com.orbynx.protocol.offerEnded
+import com.orbynx.protocol.offeredFile
 import com.orbynx.protocol.peerMessage
 import com.orbynx.protocol.phoneCall
 import com.orbynx.protocol.phoneNotification
 import com.orbynx.protocol.screenTime
 import com.orbynx.protocol.textsChange
+import com.orbynx.protocol.withdrawOffer
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,7 +61,7 @@ class PeerMessageTest {
         // One for each field of the message, so none is forgotten.
         val all = PeerMessage.ContentCase.entries - PeerMessage.ContentCase.CONTENT_NOT_SET
         assertEquals(all.toSet(), MESSAGES.values.map { it.contentCase }.toSet())
-        assertEquals(69, all.size)
+        assertEquals(73, all.size)
     }
 
     @Test fun matchesTheContract() {
@@ -166,6 +171,10 @@ class PeerMessageTest {
         private val FOLDER = fileEntry("Trips", FileEntry.Kind.KIND_FOLDER, 1_798_000_000, items = 12)
         private val PHOTO = fileEntry("IMG_2.jpg", FileEntry.Kind.KIND_FILE, 1_798_000_001, 5_000_000_000, "image/jpeg")
         private val SMALL_PHOTO = photo("7", "Pictures/a.webp", 1_798_000_000, 9)
+
+        private const val OFFER_ID = 8070450532247928833
+
+        private fun offerEndedMessage(why: OfferEnded.Reason) = peerMessage { offerEnded = offerEnded { id = OFFER_ID; reason = why } }
 
         private val VIDEO_PARAMETERS = "00000001674200000001".hexToByteArray() + "68ce".hexToByteArray()
 
@@ -427,6 +436,22 @@ class PeerMessageTest {
                 }
             },
             "computer_state_no_access" to peerMessage { computerState = computerState { sharesFiles = true } },
+            "offer_ready" to peerMessage { offerReady = empty {} },
+            "offer_files" to peerMessage {
+                offerFiles = fileOffer { id = OFFER_ID; files = 3; size = 5_000_000_000; title = "Trip 👩‍💻" }
+            },
+            "download_file_offered" to peerMessage {
+                downloadFile = fileDownloadRequest(21, "", 65_536).copy { offered = offeredFile { offer = OFFER_ID; number = 2 } }
+            },
+            "file_start_offered" to peerMessage {
+                fileStart = fileStart(21, 5_000_000_000, 1_798_000_001).copy { path = "Trip/IMG_2.jpg"; type = "image/jpeg" }
+            },
+            "offer_ended_complete" to offerEndedMessage(OfferEnded.Reason.REASON_COMPLETE).copy { offerEnded = offerEnded.copy { skipped = 1 } },
+            "offer_ended_declined" to offerEndedMessage(OfferEnded.Reason.REASON_DECLINED),
+            "offer_ended_stopped" to offerEndedMessage(OfferEnded.Reason.REASON_STOPPED),
+            "offer_ended_no_space" to offerEndedMessage(OfferEnded.Reason.REASON_NO_SPACE),
+            "offer_ended_failed" to offerEndedMessage(OfferEnded.Reason.REASON_FAILED),
+            "withdraw_offer" to peerMessage { withdrawOffer = withdrawOffer { id = OFFER_ID } },
         )
     }
 }
