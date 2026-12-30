@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4F80F2?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 13 or later">
-  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
-  <img src="https://img.shields.io/badge/encryption-Noise%20XK-2FBF8F?style=flat-square" alt="Encrypted with Noise XK">
-  <img src="https://img.shields.io/badge/cloud-none-78AEFF?style=flat-square" alt="No cloud">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9A7842?style=flat-square" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Android-13%2B-1A1C22?style=flat-square&logo=android&logoColor=white" alt="Android 13 or later">
+  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-1A1C22?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
+  <img src="https://img.shields.io/badge/encryption-Noise%20XK-C2A06E?style=flat-square" alt="Encrypted with Noise XK">
+  <img src="https://img.shields.io/badge/cloud-none-3B3E47?style=flat-square" alt="No cloud">
 </p>
 
 <p align="center">
@@ -20,12 +20,39 @@ Orbynx links your Android phone with your Mac. You scan a QR code once. After th
 other on your local network and talk directly, through an encrypted connection. There is no account
 and no server in between.
 
+It also brings an AirDrop-like way to send files between them, from Android to Mac and from Mac to Android.
+
 This repository has the Android app. You also need the
 [Mac app](https://github.com/Orbynx/orbynx-mac) on your computer.
 
 <p align="center">
   <img src="docs/images/hero.webp" alt="A phone with Orbynx next to a MacBook that shows the phone's screen live" width="92%">
 </p>
+
+## Send files, like AirDrop
+
+Send files between your Android phone and your Mac, in both directions.
+
+<p align="center">
+  <img src="docs/images/send-both-ways.webp" alt="The send box on the Mac and the send sheet on the phone, with arrows in both directions" width="100%">
+</p>
+
+| Direction | How to send | Where the files arrive |
+| --- | --- | --- |
+| **Android to Mac** | Drag them to the panel at the edge of the screen, or use Android's Share sheet. Pick a Mac, and tap **Send**. | `~/orbynx/downloads` on the Mac, or the folder that you chose |
+| **Mac to Android** | Drop them on the Orbynx icon in the menu bar, or use the Share menu of another app. Pick a phone, and click **Send**. | `Download/Orbynx` on the phone |
+
+Both directions work the same way:
+
+- Only devices that you linked can send. Files are saved without a question, and a notification shows them.
+- Files go directly from one device to the other, encrypted, without a cloud and without a copy in between.
+- If the connection drops, sending goes on where it stopped once the devices see each other again.
+- Several files and whole folders can go at once from the Mac, and several files from the phone.
+
+Orbynx uses its own connection for this, so it can't send to devices that have only Apple's AirDrop.
+
+To use the panel, turn on **Panel at the edge** in the settings of Orbynx. If you want to accept files first,
+turn on **Ask before receiving** there.
 
 ## Screenshots
 
@@ -41,8 +68,9 @@ The people, devices, and files in these pictures are made up.
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/downloads.webp" alt="Downloads from the Mac" width="250"><br><b>Downloads</b></td>
-    <td align="center" width="50%"><img src="docs/images/settings.webp" alt="What the phone shares with Macs" width="250"><br><b>What you share</b></td>
+    <td align="center" width="33%"><img src="docs/images/send.webp" alt="The send sheet with two files for the Mac" width="250"><br><b>Send to your Mac</b></td>
+    <td align="center" width="33%"><img src="docs/images/downloads.webp" alt="Downloads from the Mac" width="250"><br><b>Downloads</b></td>
+    <td align="center" width="33%"><img src="docs/images/settings.webp" alt="What the phone shares with Macs" width="250"><br><b>What you share</b></td>
   </tr>
 </table>
 
@@ -52,9 +80,7 @@ On the phone, you can do the following:
 
 - **See your Mac:** its battery, storage, memory, and processor, live while the page is open.
 - **Get files from your Mac:** browse the folders that you shared there, and download from them.
-- **Send files to your Mac:** drag them to a panel at the edge of the screen, or use Android's Share
-  sheet.
-- **Receive files:** what your Mac sends arrives in `Download/Orbynx`.
+- **Send and receive files:** in both directions, [like AirDrop](#send-files-like-airdrop).
 
 On your Mac, you can use what you allowed on the phone:
 
@@ -192,3 +218,6 @@ Orbynx is under active development. These limits are known:
 ## License
 
 Orbynx is available under the [MIT License](LICENSE).
+
+AirDrop, Mac, and macOS are trademarks of Apple Inc., and Android is a trademark of Google LLC. Orbynx is an
+independent project and isn't connected with either company.
