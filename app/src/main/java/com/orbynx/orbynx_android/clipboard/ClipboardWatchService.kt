@@ -14,6 +14,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import com.orbynx.orbynx_android.app.OrbynxApplication
+import com.orbynx.orbynx_android.settings.SharedFeature
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,14 +30,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  * keep or log an event.
  */
 class ClipboardWatchService : AccessibilityService(), ClipboardReader {
-    private val clipboard get() = (application as OrbynxApplication).clipboard
+    private val app get() = application as OrbynxApplication
+    private val clipboard get() = app.clipboard
     private var signs: CopySigns? = null
     private val windows = WindowTrail()
 
     override fun onServiceConnected() {
         signs = copySigns()
         clipboard.connected(this)
+        app.paymentPause.turnedOn(SharedFeature.Clipboard)
     }
+
+    override fun turnOff() = disableSelf()
 
     override fun onUnbind(intent: Intent?): Boolean {
         clipboard.disconnected(this)

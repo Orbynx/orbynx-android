@@ -42,6 +42,9 @@ interface ControlTarget {
      * gets dark while nobody touches the phone itself. What a Mac shows doesn't.
      */
     suspend fun keepUnlocked()
+
+    /** Turns off the switch in the accessibility settings. Only the phone's user can turn it on again. */
+    fun turnOff()
 }
 
 /**
@@ -79,6 +82,9 @@ class PhoneControl {
     fun disconnected(target: ControlTarget) {
         this.target.compareAndSet(target, null)
     }
+
+    /** Takes back what the phone's user allowed. Returns whether it was allowed. */
+    fun turnOff(): Boolean = target.value?.turnOff() != null
 
     /**
      * Adds what a Mac's user did. Waits while there is much to do.

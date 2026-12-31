@@ -28,6 +28,9 @@ class Clip(
 interface ClipboardReader {
     /** Never fails. `null` if it can't be read now, or if it is empty. */
     suspend fun read(): Clip?
+
+    /** Turns off the switch in the accessibility settings. Only the phone's user can turn it on again. */
+    fun turnOff()
 }
 
 /**
@@ -66,6 +69,9 @@ class PhoneClipboard(
     fun disconnected(reader: ClipboardReader) {
         this.reader.compareAndSet(reader, null)
     }
+
+    /** Takes back what the phone's user allowed. Returns whether it was allowed. */
+    fun turnOff(): Boolean = reader.value?.turnOff() != null
 
     /**
      * Something was probably copied.

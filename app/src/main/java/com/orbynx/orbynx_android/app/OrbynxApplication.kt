@@ -48,6 +48,9 @@ import com.orbynx.orbynx_android.security.KeystoreStorage
 import com.orbynx.orbynx_android.sending.FileTray
 import com.orbynx.orbynx_android.sending.PanelChoice
 import com.orbynx.orbynx_android.sending.SharedFiles
+import com.orbynx.orbynx_android.settings.PaymentPause
+import com.orbynx.orbynx_android.settings.SavedPaymentPause
+import com.orbynx.orbynx_android.settings.SharedFeature
 import com.orbynx.orbynx_android.shared.LocalNetwork
 import com.orbynx.orbynx_android.shared.TCPConnection
 import com.orbynx.orbynx_android.shared.ThemeStore
@@ -98,6 +101,15 @@ class OrbynxApplication : Application() {
         StayUnlocked(SavedStayUnlocked(this), isPluggedIn, isUnlocked())
     }
     val clipboard by lazy { PhoneClipboard(isUnlocked()) }
+    val paymentPause by lazy {
+        PaymentPause(
+            SavedPaymentPause(this),
+            mapOf(
+                SharedFeature.Control to PaymentPause.Switch(control.isAllowed, control::turnOff),
+                SharedFeature.Clipboard to PaymentPause.Switch(clipboard.isAllowed, clipboard::turnOff),
+            ),
+        )
+    }
     val mirrorConsent by lazy { MirrorConsent(this, control::isAllowedNow) }
 
     /** What Macs can subscribe to, by topic, except for what has a background service of its own. */

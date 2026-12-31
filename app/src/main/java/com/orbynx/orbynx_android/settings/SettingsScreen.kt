@@ -59,11 +59,15 @@ class SettingsActions(
     val turnPanel: (Boolean) -> Unit,
     /** Android's switch for drawing over other apps. */
     val allowPanel: () -> Unit,
+    /** Turns off the accessibility switches. */
+    val pauseForPayments: () -> Unit,
+    /** Stops reminding the user to turn them on again. */
+    val leavePaused: () -> Unit,
     val openThemes: () -> Unit,
 )
 
 /** What a sheet explains. */
-private enum class Topic { Notifications, Messages, Calls, Files, Clipboard, Control, ScreenTime, Mirroring, ScreenOff, Unlocked, Panel }
+private enum class Topic { Notifications, Messages, Calls, Files, Clipboard, Control, ScreenTime, Mirroring, ScreenOff, Unlocked, Panel, Paused }
 
 private val SharedFeature.topic get() = Topic.valueOf(name)
 
@@ -76,6 +80,8 @@ fun SettingsScreen(
     staysUnlocked: Boolean,
     asksBeforeFiles: Boolean,
     wantsPanel: Boolean,
+    paymentPause: PaymentPause.State,
+    paused: Set<SharedFeature>,
     paletteName: String,
     actions: SettingsActions,
     onClose: () -> Unit,
@@ -91,6 +97,24 @@ fun SettingsScreen(
             GroupRow(R.drawable.ic_mirror, "Screen", detail = "Live, only after you allow it here", onClick = { open = Topic.Mirroring }) { State("Asks") }
             RowDivider()
             GroupRow(R.drawable.ic_battery, "Battery", detail = "Level and charging") { State("Always") }
+        }
+
+        if (paymentPause != PaymentPause.State.Off) {
+            Group(
+                "Payments",
+                footer = "Some payment and banking apps refuse to work while Orbynx has accessibility access. Everything else goes on during a pause.",
+            ) {
+                if (paymentPause == PaymentPause.State.CanPause) {
+                    val on = listOf(SharedFeature.Control, SharedFeature.Clipboard).filter { it.isOn(access) }
+                    GroupRow(
+                        R.drawable.ic_pause, "Pause for payments", detail = "Turns off ${titles(on)}", onClick = actions.pauseForPayments, showsArrow = false,
+                    ) { Action("Pause") }
+                } else {
+                    GroupRow(
+                        R.drawable.ic_pause, "Paused for payments", detail = "${titles(paused)} ${if (paused.size == 1) "is" else "are"} off", onClick = { open = Topic.Paused },
+                    ) { State("Paused", Theme.warning) }
+                }
+            }
         }
 
         Group("Connection") {
@@ -158,7 +182,7 @@ fun SettingsScreen(
         }
     }
 
-    open?.let { topic -> TopicSheet(topic, access, actions, onClose = { open = null }) }
+    open?.let { topic -> TopicSheet(topic, access, paused, actions, onClose = { open = null }) }
 }
 
 /** The row does it, so that the whole line can be tapped. */
@@ -176,6 +200,16 @@ private fun Toggle(isOn: Boolean, isEnabled: Boolean = true) = Switch(
 @Composable
 private fun OnOff(isOn: Boolean) = State(if (isOn) "On" else "Off", if (isOn) Theme.success else null)
 
+/** Such as "Clipboard and Control", always in the same order. */
+private fun titles(features: Collection<SharedFeature>) = features.sorted().joinToString(" and ") { it.title }
+
+/** What a tap on the row does at once. */
+@Composable
+private fun Action(text: String) = Text(
+    text, Modifier.background(Theme.subtleSurface, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp), style = Theme.caption, color = Theme.palette.ink,
+    maxLines = 1,
+)
+
 /** @param color of a dot before the words. The words always say it too. */
 @Composable
 private fun State(text: String, color: Color? = null) {
@@ -186,7 +220,7 @@ private fun State(text: String, color: Color? = null) {
 }
 
 @Composable
-private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActions, onClose: () -> Unit) {
+private fun TopicSheet(topic: Topic, access: PhoneAccess, paused: Set<SharedFeature>, actions: SettingsActions, onClose: () -> Unit) {
     // Android's settings are in front then, and the user comes back to the list.
     fun leaving(action: () -> Unit): () -> Unit = {
         onClose()
@@ -248,6 +282,17 @@ private fun TopicSheet(topic: Topic, access: PhoneAccess, actions: SettingsActio
                     Modifier.fillMaxWidth(),
                 )
                 SecondaryButton("Open App Info", leaving(actions.openAppInfo), Modifier.fillMaxWidth())
+            }
+            topic == Topic.Paused -> {
+                SheetTitle(R.drawable.ic_pause, "Paused for payments") { State("Paused", Theme.warning) }
+                Text(
+                    "Once you have paid, turn on ${titles(paused)} again. Android lets only you do that, not Orbynx.\n\n" +
+                        "In the accessibility settings, look under Downloaded apps: Orbynx is for Control, and Orbynx Clipboard is for the clipboard.",
+                    style = Theme.body, color = Theme.secondaryInk,
+                )
+                Hint("If a payment app still refuses, close it completely and open it again. Some also refuse while a Mac shows this screen.")
+                PrimaryButton("Turn On Again", leaving { actions.allow(SharedFeature.Control) }, Modifier.fillMaxWidth())
+                SecondaryButton("Leave Off", leaving(actions.leavePaused), Modifier.fillMaxWidth())
             }
             topic == Topic.Unlocked -> {
                 SheetTitle(R.drawable.ic_lock, "Stay unlocked while charging") {}

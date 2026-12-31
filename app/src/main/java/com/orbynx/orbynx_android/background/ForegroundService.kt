@@ -22,6 +22,7 @@ import com.orbynx.orbynx_android.mirroring.ScreenCapture
 import com.orbynx.orbynx_android.mirroring.ScreenSource
 import com.orbynx.orbynx_android.mirroring.ScreenUnavailable
 import com.orbynx.orbynx_android.sending.EdgePanel
+import com.orbynx.orbynx_android.settings.PaymentPause
 import com.orbynx.protocol.MirrorEnded
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -78,6 +79,7 @@ class ForegroundService : Service() {
         lastStartId = startId
         when (intent?.action) {
             ACTION_STOP_MIRRORING -> mirror.stop()
+            ACTION_PAUSE -> app.paymentPause.pause()
             ACTION_ACCEPT_OFFER -> app.offers.accept(intent.getLongExtra(EXTRA_OFFER, 0))
             ACTION_REMOVE_OFFER -> app.offers.remove(intent.getLongExtra(EXTRA_OFFER, 0))
             ACTION_STOP_SENDING -> app.tray.dismiss(intent.getLongExtra(EXTRA_OFFER, 0))
@@ -125,6 +127,8 @@ class ForegroundService : Service() {
         }.combine(combine(app.stayUnlocked.isActive, app.control.isAllowed, Boolean::and)) { status, staysUnlocked ->
             // Nobody should forget it.
             status.copy(note = if (staysUnlocked) "Stays unlocked" else null)
+        }.combine(app.paymentPause.state) { status, payments ->
+            status.copy(payments = payments, note = status.note ?: if (payments == PaymentPause.State.Paused) "Paused for payments" else null)
         }.distinctUntilChanged().collect {
             try {
                 showNotification { status = it }
@@ -165,14 +169,25 @@ class ForegroundService : Service() {
                 this, 0, Intent(this, ForegroundService::class.java).setAction(ACTION_STOP_MIRRORING), PendingIntent.FLAG_IMMUTABLE,
             )
             notification.addAction(Notification.Action.Builder(null as Icon?, "Stop Mirroring", stop).build())
-            if (!app.control.isAllowedNow) {
-                val allow = PendingIntent.getActivity(
-                    this, 1, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE,
+            if (!app.control.isAllowedNow) notification.addAction(openAccessibility("Allow Control"))
+        }
+        when (status.payments) {
+            PaymentPause.State.CanPause -> {
+                val pause = PendingIntent.getService(
+                    this, 0, Intent(this, ForegroundService::class.java).setAction(ACTION_PAUSE), PendingIntent.FLAG_IMMUTABLE,
                 )
-                notification.addAction(Notification.Action.Builder(null as Icon?, "Allow Control", allow).build())
+                notification.addAction(Notification.Action.Builder(null as Icon?, "Pause for Payments", pause).build())
             }
+            // While a Mac sees the screen, Allow Control opens the same page.
+            PaymentPause.State.Paused -> if (mirror.watcher.value == null) notification.addAction(openAccessibility("Turn On Again"))
+            PaymentPause.State.Off -> Unit
         }
         return notification.build()
+    }
+
+    private fun openAccessibility(title: String): Notification.Action {
+        val open = PendingIntent.getActivity(this, 1, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Action.Builder(null as Icon?, title, open).build()
     }
 
     /** Asks the user, then starts to record. */
@@ -226,6 +241,7 @@ class ForegroundService : Service() {
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP_MIRRORING = "com.orbynx.orbynx_android.STOP_MIRRORING"
+        private const val ACTION_PAUSE = "com.orbynx.orbynx_android.PAUSE_FOR_PAYMENTS"
         /** With [EXTRA_OFFER], the id of files that a Mac sends, or this phone. */
         const val ACTION_ACCEPT_OFFER = "com.orbynx.orbynx_android.ACCEPT_OFFER"
         const val ACTION_REMOVE_OFFER = "com.orbynx.orbynx_android.REMOVE_OFFER"
@@ -248,7 +264,7 @@ class ForegroundService : Service() {
 }
 
 /** What the notification says. */
-internal data class ConnectionStatus(val title: String, val text: String, val note: String? = null)
+internal data class ConnectionStatus(val title: String, val text: String, val note: String? = null, val payments: PaymentPause.State = PaymentPause.State.Off)
 
 /**
  * @param watcher the Mac that sees the screen.

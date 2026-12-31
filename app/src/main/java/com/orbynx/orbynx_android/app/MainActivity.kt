@@ -408,10 +408,12 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
             val asksBeforeFiles by model.asksBeforeFiles.collectAsStateWithLifecycle()
             val wantsPanel by model.wantsPanel.collectAsStateWithLifecycle()
+            val paymentPause by model.paymentPause.collectAsStateWithLifecycle()
+            val paused by model.paused.collectAsStateWithLifecycle()
             val allowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess)
             val allowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess)
             SettingsScreen(
-                phoneName, identity, access, staysUnlocked, asksBeforeFiles, wantsPanel, palette.name,
+                phoneName, identity, access, staysUnlocked, asksBeforeFiles, wantsPanel, paymentPause, paused, palette.name,
                 SettingsActions(
                     allow = {
                         when (it) {
@@ -428,6 +430,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
                     openOwnNotifications = { context.openOwnNotificationSettings() },
                     stayUnlocked = model::stayUnlocked, askBeforeFiles = model::askBeforeFiles,
                     turnPanel = model::turnPanel, allowPanel = { context.openOverlaySettings() },
+                    pauseForPayments = model::pauseForPayments, leavePaused = model::leavePaused,
                     openThemes = { model.open(Route.Themes) },
                 ),
                 onClose = model::goBack,

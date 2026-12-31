@@ -40,6 +40,10 @@ class PhoneControlTest {
             return !isInterrupted
         }
 
+        override fun turnOff() {
+            log += "turned off"
+        }
+
         override suspend fun press(key: Key) {
             log += key.name
         }
@@ -71,6 +75,13 @@ class PhoneControlTest {
     private suspend fun TestScope.does(vararg inputs: PeerMessage) {
         for (input in inputs) control.handle(input, video)
         testScheduler.advanceTimeBy(1_000)
+    }
+
+    @Test fun itCanBeTurnedOffOnlyWhileItIsAllowed() {
+        assertFalse(control.turnOff())
+        control.connected(target)
+        assertTrue(control.turnOff())
+        assertEquals(listOf("turned off"), target.log)
     }
 
     @Test fun itStaysUnlockedOnlyWhileTheControlIsAllowed() = runTest {

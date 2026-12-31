@@ -20,6 +20,10 @@ import org.junit.Test
 class PhoneClipboardTest {
     private class Reader(var clip: Clip?) : ClipboardReader {
         var reads = 0
+        var isTurnedOff = false
+        override fun turnOff() {
+            isTurnedOff = true
+        }
         override suspend fun read(): Clip? {
             reads += 1
             return clip
@@ -55,6 +59,12 @@ class PhoneClipboardTest {
         copy(9_600, "one")
         copy(9_700, "one")
         assertEquals("the same text again is a new copy", listOf("one", "two\nlines 👩‍💻\nhttps://example.com", "one", "one"), texts)
+    }
+
+    @Test fun itCanBeTurnedOffOnlyWhileItIsAllowed() {
+        assertEquals(false, clipboard.turnOff())
+        clipboard.connected(reader)
+        assertEquals(true, clipboard.turnOff() && reader.isTurnedOff)
     }
 
     @Test fun nothingNewIsNotSentAgain() = runTest {

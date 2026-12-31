@@ -24,6 +24,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import com.orbynx.orbynx_android.app.OrbynxApplication
 import com.orbynx.orbynx_android.mirroring.PixelSize
+import com.orbynx.orbynx_android.settings.SharedFeature
 import com.orbynx.protocol.PressKey.Key
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -42,12 +43,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  * itself: [PhoneControl] decides.
  */
 class PhoneControlService : AccessibilityService(), ControlTarget {
-    private val control get() = (application as OrbynxApplication).control
+    private val app get() = application as OrbynxApplication
+    private val control get() = app.control
 
     /** The last movement, while the finger is down. */
     private var finger: StrokeDescription? = null
 
-    override fun onServiceConnected() = control.connected(this)
+    override fun onServiceConnected() {
+        control.connected(this)
+        app.paymentPause.turnedOn(SharedFeature.Control)
+    }
+
+    override fun turnOff() = disableSelf()
 
     override fun onUnbind(intent: Intent?): Boolean {
         control.disconnected(this)

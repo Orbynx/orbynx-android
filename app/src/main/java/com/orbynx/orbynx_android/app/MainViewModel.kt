@@ -12,7 +12,9 @@ import com.orbynx.orbynx_android.files.mac.MacDownload
 import com.orbynx.orbynx_android.notifications.PhoneNotificationListener
 import com.orbynx.orbynx_android.pairing.PairingState
 import com.orbynx.orbynx_android.security.SecurityError
+import com.orbynx.orbynx_android.settings.PaymentPause
 import com.orbynx.orbynx_android.settings.PhoneAccess
+import com.orbynx.orbynx_android.settings.SharedFeature
 import com.orbynx.orbynx_android.shared.ThemePalette
 import com.orbynx.protocol.ComputerState
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val staysUnlocked: StateFlow<Boolean> = app.stayUnlocked.isOn
 
     fun stayUnlocked(on: Boolean) = app.stayUnlocked.turn(on)
+
+    /** Whether the accessibility switches can be turned off before paying, or were. */
+    val paymentPause: StateFlow<PaymentPause.State> =
+        app.paymentPause.state.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PaymentPause.State.Off)
+    /** What was turned off for that. */
+    val paused: StateFlow<Set<SharedFeature>> = app.paymentPause.paused
+
+    fun pauseForPayments() = app.paymentPause.pause()
+    fun leavePaused() = app.paymentPause.forget()
 
     /** Whether this phone's user wants the panel at the edge of the screen. */
     val wantsPanel: StateFlow<Boolean> = app.panelChoice.isOn

@@ -38,6 +38,21 @@ To allow them, do the following:
 
 The words and places differ between phones.
 
+### If a payment app refuses to work
+
+Some payment and banking apps, such as those for UPI, don't work while an app that isn't from a store has
+accessibility access. Clipboard and Control need that access. Before you pay, do the following:
+
+1. In the settings of Orbynx, tap **Pause for payments**. While a Mac is linked, the notification of Orbynx has
+   the same button. It turns off both switches in Android's settings.
+2. If a Mac shows the screen, stop mirroring.
+3. Close the payment app completely, open it again, and pay.
+4. In Orbynx, tap **Paused for payments**, and then **Turn On Again**. Android opens the accessibility settings,
+   where you turn on **Orbynx** and **Orbynx Clipboard**. No app can do that for you.
+
+Everything else goes on during the pause. Each payment app has its own rules, so one can still refuse, for
+example because of **Display over other apps** or the developer options.
+
 ## What the app itself needs
 
 | Permission | Why |
