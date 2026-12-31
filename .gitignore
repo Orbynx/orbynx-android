@@ -41,3 +41,6 @@ hs_err_pid*
 # OS files
 .DS_Store
 Thumbs.db
+
+# The product video, which is made with Remotion and kept out of this repository
+orbynx-video/

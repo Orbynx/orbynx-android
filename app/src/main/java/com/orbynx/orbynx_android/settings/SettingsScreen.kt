@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -36,7 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.BuildConfig
 import com.orbynx.orbynx_android.R
-import com.orbynx.orbynx_android.app.PhoneIdentity
 import com.orbynx.orbynx_android.shared.Group
 import com.orbynx.orbynx_android.shared.GroupRow
 import com.orbynx.orbynx_android.shared.IconTile
@@ -75,7 +73,8 @@ private val SharedFeature.topic get() = Topic.valueOf(name)
 @Composable
 fun SettingsScreen(
     phoneName: String,
-    identity: PhoneIdentity,
+    /** Why this phone's key can't be read. `null` if it can. */
+    keyError: String?,
     access: PhoneAccess,
     staysUnlocked: Boolean,
     asksBeforeFiles: Boolean,
@@ -160,22 +159,10 @@ fun SettingsScreen(
         Group("This phone") {
             GroupRow(R.drawable.ic_phone, phoneName, detail = "Android ${Build.VERSION.RELEASE}")
             RowDivider()
-            when (identity) {
-                PhoneIdentity.Loading -> GroupRow(R.drawable.ic_key, "Fingerprint")
-                is PhoneIdentity.Ready -> SelectionContainer {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        IconTile(R.drawable.ic_key, size = 40.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Fingerprint", style = Theme.title, color = Theme.palette.ink)
-                            Text(identity.fingerprint.chunked(4).joinToString(" "), style = Theme.mono, color = Theme.secondaryInk)
-                            Text("Your Macs recognize this phone by its key, which never leaves it.", style = Theme.caption, color = Theme.tertiaryInk)
-                        }
-                    }
-                }
-                is PhoneIdentity.Unavailable ->
-                    GroupRow(R.drawable.ic_alert, "This phone's key can't be read", detail = identity.message, iconTint = Theme.danger)
+            if (keyError != null) {
+                GroupRow(R.drawable.ic_alert, "This phone's key can't be read", detail = keyError, iconTint = Theme.danger)
+                RowDivider()
             }
-            RowDivider()
             GroupRow(R.drawable.ic_settings, "Orbynx", detail = "Its page in Android's settings", onClick = actions.openAppInfo) {
                 State("Version ${BuildConfig.VERSION_NAME}")
             }

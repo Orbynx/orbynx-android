@@ -28,7 +28,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
-import com.orbynx.orbynx_android.app.PhoneIdentity
 import com.orbynx.orbynx_android.devices.storage.TrustedMac
 import com.orbynx.orbynx_android.settings.PhoneAccess
 import com.orbynx.orbynx_android.settings.SharedFeature
@@ -63,7 +62,8 @@ fun DevicesScreen(
     connected: Set<String>,
     /** What the Macs said last about themselves, by id. */
     computers: Map<String, ComputerState>,
-    identity: PhoneIdentity,
+    /** Why this phone's key can't be read. `null` if it can. */
+    keyError: String?,
     access: PhoneAccess,
     /** What the list of downloads is about, such as "2 on their way". `null` if it is empty. */
     downloads: String?,
@@ -76,8 +76,8 @@ fun DevicesScreen(
         actions = { RoundIconButton(R.drawable.ic_settings, "Settings", actions.openSettings) },
         hasLargeTitle = !devices.isNullOrEmpty(),
     ) {
-        if (identity is PhoneIdentity.Unavailable) {
-            Group(null) { GroupRow(R.drawable.ic_alert, "No Mac can connect", detail = identity.message, iconTint = Theme.danger) }
+        if (keyError != null) {
+            Group(null) { GroupRow(R.drawable.ic_alert, "No Mac can connect", detail = keyError, iconTint = Theme.danger) }
         }
         if (devices != null) {
             if (devices.isEmpty()) Welcome(actions.link) else Macs(devices, connected, computers, downloads, actions)

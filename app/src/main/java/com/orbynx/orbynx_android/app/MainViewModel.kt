@@ -45,12 +45,6 @@ sealed interface Route {
     data object Scan : Route
 }
 
-sealed interface PhoneIdentity {
-    data object Loading : PhoneIdentity
-    data class Ready(val fingerprint: String) : PhoneIdentity
-    data class Unavailable(val message: String) : PhoneIdentity
-}
-
 /** Connects the screens to the services. Screens never touch sockets, keys or the database. */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OrbynxApplication
@@ -59,8 +53,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** The open page is the last one. Back leads to the one before. */
     val routes: StateFlow<List<Route>> = _routes.asStateFlow()
 
-    private val _identity = MutableStateFlow<PhoneIdentity>(PhoneIdentity.Loading)
-    val identity: StateFlow<PhoneIdentity> = _identity.asStateFlow()
+    private val _keyError = MutableStateFlow<String?>(null)
+    /** Why this phone's key can't be read. `null` if it can. */
+    val keyError: StateFlow<String?> = _keyError.asStateFlow()
 
     /** `null` until the database has answered. */
     val devices: StateFlow<List<TrustedMac>?> =
@@ -126,10 +121,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             _phoneName.value = withContext(Dispatchers.IO) { app.thisPhone.describe().name }
-            _identity.value = try {
-                PhoneIdentity.Ready(withContext(Dispatchers.IO) { app.identity.loadOrCreate().fingerprint })
+            try {
+                withContext(Dispatchers.IO) { app.identity.loadOrCreate() }
             } catch (e: SecurityError) {
-                PhoneIdentity.Unavailable(e.message.orEmpty())
+                _keyError.value = e.message.orEmpty()
             }
         }
     }

@@ -31,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.orbynx.orbynx_android.R
@@ -103,12 +102,6 @@ fun MacScreen(
                         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH,
                     ),
                 )
-            }
-        }
-        Group("Identity", footer = "The fingerprint belongs to this Mac's key. It stays the same for as long as the Mac is linked.") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Detail("Fingerprint", mac.fingerprint.chunked(4).joinToString(" "), Theme.mono)
-                Detail("Device ID", mac.id, Theme.mono)
             }
         }
         SecondaryButton("Remove This Mac", { isRemoving = true }, Modifier.fillMaxWidth().padding(top = 6.dp), color = Theme.danger)
@@ -192,9 +185,9 @@ private fun StatTile(
 }
 
 @Composable
-private fun Detail(label: String, value: String, style: TextStyle = Theme.body) {
+private fun Detail(label: String, value: String) {
     Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, Modifier.width(92.dp).alignByBaseline(), style = Theme.body, color = Theme.secondaryInk)
-        SelectionContainer(Modifier.weight(1f).alignByBaseline()) { Text(value, style = style, color = Theme.palette.ink) }
+        SelectionContainer(Modifier.weight(1f).alignByBaseline()) { Text(value, style = Theme.body, color = Theme.palette.ink) }
     }
 }

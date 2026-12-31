@@ -338,11 +338,11 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
 
     when (route) {
         Route.Devices -> {
-            val identity by model.identity.collectAsStateWithLifecycle()
+            val keyError by model.keyError.collectAsStateWithLifecycle()
             val access by model.access.collectAsStateWithLifecycle()
             if (!devices.isNullOrEmpty()) AskForNotifications()
             DevicesScreen(
-                devices, connected, computers, identity, access, summary(downloads, incoming),
+                devices, connected, computers, keyError, access, summary(downloads, incoming),
                 HomeActions(
                     link = model::openScanner,
                     openSettings = { model.open(Route.Settings) },
@@ -403,7 +403,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
         )
         Route.Settings -> {
             val phoneName by model.phoneName.collectAsStateWithLifecycle()
-            val identity by model.identity.collectAsStateWithLifecycle()
+            val keyError by model.keyError.collectAsStateWithLifecycle()
             val access by model.access.collectAsStateWithLifecycle()
             val staysUnlocked by model.staysUnlocked.collectAsStateWithLifecycle()
             val asksBeforeFiles by model.asksBeforeFiles.collectAsStateWithLifecycle()
@@ -413,7 +413,7 @@ private fun RoutePage(route: Route, model: MainViewModel, palette: ThemePalette)
             val allowTexts = rememberAccess(SystemTexts.PERMISSIONS, onAnswer = model::checkAccess)
             val allowCalls = rememberAccess(SystemCallLog.PERMISSIONS, onAnswer = model::checkAccess)
             SettingsScreen(
-                phoneName, identity, access, staysUnlocked, asksBeforeFiles, wantsPanel, paymentPause, paused, palette.name,
+                phoneName, keyError, access, staysUnlocked, asksBeforeFiles, wantsPanel, paymentPause, paused, palette.name,
                 SettingsActions(
                     allow = {
                         when (it) {
