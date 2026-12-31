@@ -111,7 +111,9 @@ following steps build the app yourself.
 - Android Studio with the Android 37 SDK and the NDK.
 - Rust and the Protocol Buffers tools.
   [Install the tools](https://github.com/Orbynx/orbynx-shared#install-the-tools) lists the commands.
-- A Mac with the [Mac app](https://github.com/Orbynx/orbynx-mac), on the same local network.
+- A Mac with the [Mac app](https://github.com/Orbynx/orbynx-mac), on the same local network. For now, you
+  [build the Mac app from source](https://github.com/Orbynx/orbynx-mac#get-started). A ready-made DMG is
+  planned for later.
 
 ### Build and install
 
