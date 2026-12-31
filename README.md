@@ -29,6 +29,15 @@ This repository has the Android app. You also need the
   <img src="docs/images/hero.webp" alt="A phone with Orbynx next to a MacBook that shows the phone's screen live" width="92%">
 </p>
 
+## Watch the video
+
+<p align="center">
+  <a href="docs/video/orbynx.mp4"><img src="docs/images/video.webp" alt="Play the video: Orbynx, one private link between your Android phone and your Mac" width="92%"></a>
+</p>
+
+It takes a bit more than two minutes, with sound, and shows how to link the devices and what you can do afterwards.
+The screens, people, and files in it are made up.
+
 ## Send files, like AirDrop
 
 Send files between your Android phone and your Mac, in both directions.
