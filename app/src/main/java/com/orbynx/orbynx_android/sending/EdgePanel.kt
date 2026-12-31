@@ -159,7 +159,8 @@ private class PanelView(
     private var isIgnored = false
 
     init {
-        addView(ComposeView(context).apply { setContent { Content() } })
+        // Not called Content: in `apply`, that is the one of ComposeView, which would call itself forever.
+        addView(ComposeView(context).apply { setContent { PanelContent() } })
         contentDescription = "Send files to your Mac"
         setOnClickListener { change(Mode.Tray) }
         // It only looks: with `false`, the view itself handles the drag. It takes the permission for
@@ -325,7 +326,7 @@ private class PanelView(
     // What is in it
 
     @Composable
-    private fun Content() {
+    private fun PanelContent() {
         val palette by palette.collectAsStateWithLifecycle()
         OrbynxTheme(palette) {
             // The window has its new size at once, so only the new content can fade in.
