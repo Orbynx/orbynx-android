@@ -101,7 +101,9 @@ explains what each one needs and how to take it back.
 
 ## Get started
 
-There is no download yet, so you build both apps yourself.
+To install only the Android app, download the APK from the
+[latest release](https://github.com/Orbynx/orbynx-android/releases/latest), and open it on your phone. The
+following steps build the app yourself.
 
 ### What you need
 
